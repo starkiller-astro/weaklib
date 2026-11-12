@@ -202,7 +202,7 @@ MODULE wlGeneralLeptonScatteringModule
   ! Integration parameters
   !--- Default quadrature resolution ---
   REAL(DP), PARAMETER :: tfac           = 100.0d0
-  REAL(DP), PARAMETER :: MaxExponent    = 100.0d0
+  REAL(DP), PARAMETER :: ExponentLimit    = 100.0d0
   INTEGER, PARAMETER  :: nE3_default    = 32   ! GL points for E3 integral in opacity
   INTEGER, PARAMETER  :: nTheta_default = 16   ! GL points for costheta in opacity
   INTEGER, PARAMETER  :: nPhi_default   = 16   ! GL points for costheta in opacity
@@ -651,7 +651,7 @@ CONTAINS
     INTEGER , INTENT(IN), OPTIONAL :: nTheta_in
 
     REAL(DP) :: Rout, Rin, Pl_mu
-    REAL(DP) :: costheta, Delta_mu, exponent, conv_fac
+    REAL(DP) :: costheta, Delta_mu, ExponentValue, conv_fac
     INTEGER  :: iTh, nTheta, iL
     REAL(DP), ALLOCATABLE :: xa_cos_theta(:), wa_cos_theta(:)
 
@@ -684,14 +684,14 @@ CONTAINS
 
     ! --- Phin from detailed balance
     IF (ProcessIndex == 33 .OR. ProcessIndex == 34) THEN
-      exponent = (xMu_l4 - xMu_l2 - E1 - E3) / xT
+      ExponentValue = (xMu_l4 - xMu_l2 - E1 - E3) / xT
       DO iL = 1, nL
-        Phin(iL) = ScaleIMDReverseKernel(Phout(iL), exponent)
+        Phin(iL) = ScaleIMDReverseKernel(Phout(iL), ExponentValue)
       END DO
     ELSE
       Delta_mu = xMu_l2 - xMu_l4
-      exponent = MIN( (E3 - E1 - Delta_mu) / xT, MaxExponent )
-      Phin = Phout * EXP(exponent)
+      ExponentValue = MIN( (E3 - E1 - Delta_mu) / xT, ExponentLimit )
+      Phin = Phout * EXP(ExponentValue)
     END IF
 
   END SUBROUTINE CalculatePhoutPhin
@@ -703,7 +703,7 @@ CONTAINS
     INTEGER , INTENT(IN)  :: ProcessIndex
     REAL(DP), INTENT(OUT) :: Rout, Rin
 
-    REAL(DP) :: exponent, Delta_mu
+    REAL(DP) :: ExponentValue, Delta_mu
     REAL(DP) :: lam1, lam2, lam3
 
     CALL SelectLambdaFromProcessIndex(ProcessIndex, lam1, lam2, lam3)
@@ -713,8 +713,8 @@ CONTAINS
       ! (mu_e,mu_mu) for 33 and (-mu_e,-mu_mu) for 34.
       CALL InverseMuonDecayRout &
         ( E1, E3, costheta, xT, xMu_l2, xMu_l4, m2, m4, lam1, lam2, lam3, Rout )
-      exponent = (xMu_l4 - xMu_l2 - E1 - E3) / xT
-      Rin = ScaleIMDReverseKernel(Rout, exponent)
+      ExponentValue = (xMu_l4 - xMu_l2 - E1 - E3) / xT
+      Rin = ScaleIMDReverseKernel(Rout, ExponentValue)
       RETURN
     END IF
 
@@ -723,26 +723,26 @@ CONTAINS
 
     ! --- R_in from detailed balance
     Delta_mu = xMu_l2 - xMu_l4
-    exponent = MIN( (E3 - E1 - Delta_mu) / xT, MaxExponent )   ! Guo Eq. 13
+    ExponentValue = MIN( (E3 - E1 - Delta_mu) / xT, ExponentLimit )   ! Guo Eq. 13
 
-    Rin = Rout * EXP(exponent)   ! Guo Eq. 13
+    Rin = Rout * EXP(ExponentValue)   ! Guo Eq. 13
 
   END SUBROUTINE GeneralScatteringKernel
 
-  PURE ELEMENTAL FUNCTION ScaleIMDReverseKernel( Scale, Exponent ) RESULT(Value)
-    REAL(DP), INTENT(IN) :: Scale, Exponent
+  PURE ELEMENTAL FUNCTION ScaleIMDReverseKernel( MagnitudeScale, ExponentValue ) RESULT(Value)
+    REAL(DP), INTENT(IN) :: MagnitudeScale, ExponentValue
     REAL(DP) :: Value, LogValue
 
     Value = 0.0d0
-    IF (Scale == 0.0d0) RETURN
-    LogValue = LOG(ABS(Scale)) + Exponent
+    IF (MagnitudeScale == 0.0d0) RETURN
+    LogValue = LOG(ABS(MagnitudeScale)) + ExponentValue
     IF (LogValue < LOG(TINY(1.0d0))) RETURN
     IF (LogValue > LOG(HUGE(1.0d0))) THEN
-      Value = SIGN(HUGE(1.0d0),Scale)
-    ELSE IF (Exponent >= LOG(TINY(1.0d0)) .AND. Exponent < LOG(HUGE(1.0d0))) THEN
-      Value = Scale * EXP(Exponent)
+      Value = SIGN(HUGE(1.0d0),MagnitudeScale)
+    ELSE IF (ExponentValue >= LOG(TINY(1.0d0)) .AND. ExponentValue < LOG(HUGE(1.0d0))) THEN
+      Value = MagnitudeScale * EXP(ExponentValue)
     ELSE
-      Value = SIGN(EXP(LogValue),Scale)
+      Value = SIGN(EXP(LogValue),MagnitudeScale)
     END IF
   END FUNCTION ScaleIMDReverseKernel
 
@@ -823,7 +823,7 @@ CONTAINS
     INTEGER  :: iE3, iTheta
     REAL(DP) :: E3_min, E3_max, E3_range
     REAL(DP) :: E3, wE3, cos_theta, wcos_theta
-    REAL(DP) :: Rout, Rin, vacancy_nu3, exponent
+    REAL(DP) :: Rout, Rin, vacancy_nu3, ExponentValue
     REAL(DP), ALLOCATABLE :: xa_E3(:), wa_E3(:)
     REAL(DP), ALLOCATABLE :: xa_cos_theta(:), wa_cos_theta(:)
     REAL(DP) :: conv_fac, lam1, lam2, lam3
@@ -863,7 +863,7 @@ CONTAINS
       ELSE
         vacancy_nu3 = FD(-E3, -xMu_nu3, xT)
       ENDIF
-      exponent = (xMu_l4 - xMu_l2 - E1 - E3) / xT
+      ExponentValue = (xMu_l4 - xMu_l2 - E1 - E3) / xT
       ! Replaced the triple loop with a single loop over relative angle mu
       DO iTheta = 1, nTheta
         cos_theta  = xa_cos_theta(iTheta)
@@ -871,7 +871,7 @@ CONTAINS
 
         CALL InverseMuonDecayRout &
           ( E1, E3, cos_theta, xT, xMu_l2, xMu_l4, m2, m4, lam1, lam2, lam3, Rout )
-        Rin = ScaleIMDReverseKernel(Rout, exponent)
+        Rin = ScaleIMDReverseKernel(Rout, ExponentValue)
         Emissivity = Emissivity + Rin * wcos_theta * E3**2 * wE3 * conv_fac * vacancy_nu3
       END DO
     ENDDO
@@ -1578,9 +1578,9 @@ CONTAINS
     REAL(DP), INTENT(IN) :: z
     REAL(DP) :: res
 
-    IF (z > MaxExponent) THEN
+    IF (z > ExponentLimit) THEN
       res = EXP(-z)                  ! Avoid overflow in exp(z)
-    ELSE IF (z < -MaxExponent) THEN
+    ELSE IF (z < -ExponentLimit) THEN
       res = - 1.0d0                  ! Avoid overflow in exp(-z)
     ELSE
       res = 1.0d0 / (EXP(z) - 1.0d0) ! Exact definition
@@ -1599,9 +1599,9 @@ CONTAINS
     REAL(DP), INTENT(IN) :: z
     REAL(DP) :: res
 
-    IF (z > MaxExponent) THEN
+    IF (z > ExponentLimit) THEN
       res = z                          ! \ln(1 + e^arg) \approx arg
-    ELSE IF (z < -MaxExponent) THEN
+    ELSE IF (z < -ExponentLimit) THEN
       res = EXP(z)                     ! \ln(1 + e^arg) \approx e^arg
     ELSE
       res = LOG(1.0d0 + EXP(z))        ! Exact Eq. 8

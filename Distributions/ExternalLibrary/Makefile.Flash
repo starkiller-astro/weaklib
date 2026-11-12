@@ -67,3 +67,5 @@ $(LIBNAME): $(OBJS)
 .PHONY: clean
 clean:
 	rm -f $(LIBNAME) $(LIBDIR)/$(LIBNAME) *.mod $(INCDIR)/*.mod *.o
+
+include $(WEAKLIB_DIR)/Distributions/OpacitySource/ReducedTables/Makefile_ReducedOpacityTables_Arithmetic

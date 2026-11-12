@@ -1,0 +1,5 @@
+WL_REDUCED_OPACITY_TABLES = \
+  wlLeptonicTableSourceModule.o \
+  wlLeptonicOpacityTableModule.o \
+  wlChargedLeptonScatteringTableModule.o \
+  wlLeptonicOpacityTableIOModule.o

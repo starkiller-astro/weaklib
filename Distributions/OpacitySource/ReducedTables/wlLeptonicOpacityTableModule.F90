@@ -1,0 +1,320 @@
+MODULE wlLeptonicOpacityTableModule
+  USE wlKindModule, ONLY: DP
+  USE, INTRINSIC :: ISO_FORTRAN_ENV, ONLY: INT64
+  USE, INTRINSIC :: IEEE_ARITHMETIC, ONLY: IEEE_IS_FINITE
+  USE wlInterpolationUtilitiesModule, ONLY: Index1D,Linear
+  USE wlLeptonicTableSourceModule, ONLY: LeptonicTablesReady,SourceFields,SourceShape,SourceAxisOffset,SourceOffset,SourceAxes,SourceValues
+  IMPLICIT NONE
+  PRIVATE
+  INTEGER :: MixedSlot(3)=0
+  REAL(DP),ALLOCATABLE :: LogTemperature(:),ChemicalCoordinate(:),MixedPrimitive(:,:,:,:,:,:),EnergyOrigin(:,:,:)
+#if defined(WEAKLIB_OMP_OL)
+    !$OMP DECLARE TARGET(LogTemperature,ChemicalCoordinate,MixedPrimitive,EnergyOrigin,MixedSlot)
+#elif defined(WEAKLIB_OACC)
+    !$ACC DECLARE CREATE(LogTemperature,ChemicalCoordinate,MixedPrimitive,EnergyOrigin,MixedSlot)
+#endif
+  PUBLIC :: PrepareMixedLeptonTables,FinalizeMixedLeptonTables,LookupMixedLeptonKernels,MinimumLeptonEnergy
+  PUBLIC :: OccupationScale
+CONTAINS
+  SUBROUTINE FinalizeMixedLeptonTables
+    MixedSlot=0
+#if defined(WEAKLIB_OMP_OL)
+    !$OMP TARGET UPDATE TO(MixedSlot)
+#elif defined(WEAKLIB_OACC)
+    !$ACC UPDATE DEVICE(MixedSlot)
+#endif
+    IF(.NOT.ALLOCATED(MixedPrimitive))RETURN
+#if defined(WEAKLIB_OMP_OL)
+    !$OMP TARGET EXIT DATA MAP(delete:MixedPrimitive,EnergyOrigin,LogTemperature,ChemicalCoordinate)
+#elif defined(WEAKLIB_OACC)
+    !$ACC EXIT DATA DELETE(MixedPrimitive,EnergyOrigin,LogTemperature,ChemicalCoordinate)
+#endif
+    DEALLOCATE(MixedPrimitive,EnergyOrigin,LogTemperature,ChemicalCoordinate)
+  END SUBROUTINE FinalizeMixedLeptonTables
+
+  SUBROUTINE PrepareMixedLeptonTables
+    USE wlEOSConstantsModule, ONLY: me,mmu
+    INTEGER :: NE,NT,NH,ID,F,I,J,K,H,O,NF,First,SF
+    INTEGER(INT64) :: Address
+    REAL(DP) :: A,B,Base,LogScale,S,V,E1,E3
+    CALL FinalizeMixedLeptonTables
+    NF=COUNT(SourceFields(12:14)>0)
+    IF(NF==0)RETURN
+    First=FINDLOC(SourceFields(12:14)>0,.TRUE.,DIM=1)+11
+    NE=SourceShape(1,First);NT=SourceShape(3,First);NH=SourceShape(4,First)
+    IF(NE<2 .OR. NT<2 .OR. NH<2)ERROR STOP 'Missing mixed lepton tables.'
+    ALLOCATE(MixedPrimitive(NE,NE,NT,NH,2,NF),EnergyOrigin(NE,NE,NF),LogTemperature(NT),ChemicalCoordinate(NH))
+    O=SourceAxisOffset(3,First);LogTemperature=SourceAxes(O:O+NT-1)
+    O=SourceAxisOffset(4,First);ChemicalCoordinate=SourceAxes(O:O+NH-1)
+    SF=0
+    DO F=1,3
+      ID=F+11
+      IF(SourceFields(ID)==0)CYCLE
+      SF=SF+1;MixedSlot(F)=SF
+      IF(SourceFields(ID)/=2 .OR. ANY(SourceShape(:,ID)/=[NE,NE,NT,NH]))ERROR STOP 'Inconsistent mixed lepton table shape.'
+      O=SourceAxisOffset(3,ID)
+      IF(ANY(SourceAxes(O:O+NT-1)/=LogTemperature))ERROR STOP 'Inconsistent mixed lepton temperature grid.'
+      O=SourceAxisOffset(4,ID)
+      IF(ANY(SourceAxes(O:O+NH-1)/=ChemicalCoordinate))ERROR STOP 'Inconsistent mixed lepton chemical grid.'
+      DO H=1,NH
+        CALL OccupationScale(ChemicalCoordinate(H),LogScale)
+        DO K=1,NT
+        DO J=1,NE
+        DO I=1,NE
+          Address=SourceOffset(ID)+2_INT64*(I-1+NE*(J-1+NE*(K-1+NT*(H-1))))
+          A=SourceValues(Address);B=SourceValues(Address+1);Base=MAX(A,B)
+          MixedPrimitive(I,J,K,H,1,SF)=EXP(Base-LogScale)*(0.5_DP+0.5_DP*EXP(MIN(A,B)-Base))
+          MixedPrimitive(I,J,K,H,2,SF)=EXP(B-LogScale)
+        END DO
+        END DO
+        END DO
+      END DO
+      DO J=1,NE
+      DO I=1,NE
+        E1=EXP(SourceAxes(SourceAxisOffset(1,ID)+I-1))
+        E3=EXP(SourceAxes(SourceAxisOffset(2,ID)+J-1))
+        EnergyOrigin(I,J,SF)=MinimumLeptonEnergy(E1,E3,me,mmu,F==3)
+      END DO
+      END DO
+    END DO
+#if defined(WEAKLIB_OMP_OL)
+    !$OMP TARGET ENTER DATA MAP(to:MixedPrimitive,EnergyOrigin,LogTemperature,ChemicalCoordinate)
+    !$OMP TARGET UPDATE TO(MixedSlot)
+#elif defined(WEAKLIB_OACC)
+    !$ACC ENTER DATA COPYIN(MixedPrimitive,EnergyOrigin,LogTemperature,ChemicalCoordinate)
+    !$ACC UPDATE DEVICE(MixedSlot)
+#endif
+  END SUBROUTINE PrepareMixedLeptonTables
+
+  SUBROUTINE LookupMixedLeptonKernels(First,Last,I1,I3,E1,E3,T,MuE,MuM,Wanted,Phi,Used,NumberMoments)
+#if defined(WEAKLIB_OMP_OL)
+    !$OMP DECLARE TARGET
+#elif defined(WEAKLIB_OACC)
+    !$ACC ROUTINE SEQ
+#endif
+    INTEGER,INTENT(in) :: First,Last,I1,I3,NumberMoments
+    REAL(DP),INTENT(in) :: E1,E3,T,MuE,MuM
+    LOGICAL,INTENT(in) :: Wanted(Last-First+1)
+    REAL(DP),INTENT(out) :: Phi(Last-First+1,2)
+    LOGICAL,INTENT(out) :: Used(Last-First+1)
+    INTEGER :: P,J,F,Nodes(2),IT,M,NT,NE
+    REAL(DP) :: LT,UT,U,V,Charge,Reverse,Omega,A,B,D,Shift,K(2)
+    LOGICAL :: Swap,OK
+    Phi=0.0_DP;Used=.NOT.Wanted
+    IF(.NOT.LeptonicTablesReady .OR. T<=0.0_DP .OR. NumberMoments<1 .OR. NumberMoments>2)RETURN
+    IF(ALL(MixedSlot==0))RETURN
+    NT=SIZE(LogTemperature);NE=SIZE(MixedPrimitive,1)
+    IF(MIN(I1,I3)<1 .OR. MAX(I1,I3)>NE)RETURN
+    LT=LOG(T)
+    IF(LT<LogTemperature(1) .OR. LT>LogTemperature(NT))RETURN
+    IT=MAX(1,Index1D(LT,LogTemperature,NT))
+    UT=(LT-LogTemperature(IT))/(LogTemperature(IT+1)-LogTemperature(IT))
+    DO P=First,Last
+      J=P-First+1
+      IF(.NOT.Wanted(J))CYCLE
+      Charge=1.0_DP;Swap=.FALSE.;Reverse=0.0_DP
+      SELECT CASE(P)
+      CASE(25:28)
+        F=1;Swap=P==26 .OR. P==28
+        IF(P>=27)Charge=-1.0_DP
+      CASE(29:32)
+        F=2;Swap=P==29 .OR. P==31
+        IF(P<=30)Charge=-1.0_DP
+      CASE(33:34)
+        F=3
+        IF(P==34)Charge=-1.0_DP
+      CASE DEFAULT
+        CYCLE
+      END SELECT
+      IF(MixedSlot(F)==0)CYCLE
+      Nodes=[I1,I3];U=E1;V=E3
+      IF(Swap)THEN
+        Nodes=[I3,I1];U=E3;V=E1;Reverse=1.0_DP
+      END IF
+      Omega=U-V
+      IF(F==3)Omega=U+V
+      A=Charge*MuE/T;B=(Charge*MuM-Omega)/T;D=A-B
+      Shift=EnergyOrigin(Nodes(1),Nodes(2),MixedSlot(F))/T
+      K=0.0_DP
+      DO M=1,NumberMoments
+        CALL BlockedKernelValue(F,M,Nodes,IT,UT,A-Shift,B-Shift,D,Reverse,K(M),OK)
+        IF(.NOT.OK)EXIT
+      END DO
+      IF(.NOT.OK)CYCLE
+      Phi(J,1)=K(1)
+      IF(NumberMoments==2)Phi(J,2)=3.0_DP*(K(1)-K(2))
+      Used(J)=ALL(IEEE_IS_FINITE(Phi(J,:)))
+    END DO
+  END SUBROUTINE LookupMixedLeptonKernels
+
+  SUBROUTINE PrimitiveCell(F,M,Nodes,IT,UT,X,Value,Secant,IX,OK)
+#if defined(WEAKLIB_OMP_OL)
+    !$OMP DECLARE TARGET
+#elif defined(WEAKLIB_OACC)
+    !$ACC ROUTINE SEQ
+#endif
+    INTEGER,INTENT(in) :: F,M,Nodes(2),IT
+    REAL(DP),INTENT(in) :: UT,X
+    REAL(DP),INTENT(out) :: Value,Secant
+    INTEGER,INTENT(out) :: IX
+    LOGICAL,INTENT(out) :: OK
+    INTEGER :: N
+    REAL(DP) :: H,U,L,R
+    N=SIZE(ChemicalCoordinate);Value=0.0_DP;Secant=0.0_DP;IX=0;OK=.FALSE.
+    IF(X>ChemicalCoordinate(N))RETURN
+    IX=MAX(1,Index1D(MAX(X,ChemicalCoordinate(1)),ChemicalCoordinate,N))
+    H=ChemicalCoordinate(IX+1)-ChemicalCoordinate(IX)
+    U=(MAX(X,ChemicalCoordinate(1))-ChemicalCoordinate(IX))/H
+    L=Linear(MixedPrimitive(Nodes(1),Nodes(2),IT,IX,M,MixedSlot(F)),MixedPrimitive(Nodes(1),Nodes(2),IT+1,IX,M,MixedSlot(F)),UT)
+    R=Linear(MixedPrimitive(Nodes(1),Nodes(2),IT,IX+1,M,MixedSlot(F)),MixedPrimitive(Nodes(1),Nodes(2),IT+1,IX+1,M,MixedSlot(F)),UT)
+    Value=Linear(L,R,U)
+    IF(X>=ChemicalCoordinate(1))Secant=Linear( &
+      MixedPrimitive(Nodes(1),Nodes(2),IT,IX+1,M,MixedSlot(F))-MixedPrimitive(Nodes(1),Nodes(2),IT,IX,M,MixedSlot(F)), &
+      MixedPrimitive(Nodes(1),Nodes(2),IT+1,IX+1,M,MixedSlot(F))-MixedPrimitive(Nodes(1),Nodes(2),IT+1,IX,M,MixedSlot(F)),UT)/H
+    IF(X<ChemicalCoordinate(1))IX=0
+    OK=IEEE_IS_FINITE(Value) .AND. IEEE_IS_FINITE(Secant)
+  END SUBROUTINE PrimitiveCell
+
+  SUBROUTINE BlockedKernelValue(F,M,Nodes,IT,UT,XA,XB,Affinity,Reverse,Value,OK)
+#if defined(WEAKLIB_OMP_OL)
+    !$OMP DECLARE TARGET
+#elif defined(WEAKLIB_OACC)
+    !$ACC ROUTINE SEQ
+#endif
+    INTEGER,INTENT(in) :: F,M,Nodes(2),IT
+    REAL(DP),INTENT(in) :: UT,XA,XB,Affinity,Reverse
+    REAL(DP),INTENT(out) :: Value
+    LOGICAL,INTENT(out) :: OK
+    INTEGER :: IA,IB
+    REAL(DP) :: A,B,D,LA,LB,MA,MB,SA,VA,SB,VB,MeanSlope,R,Boundary,Term1,Term2,LogFactor
+    Value=0.0_DP;A=MAX(XA,XB);B=MIN(XA,XB);D=ABS(Affinity)
+    CALL PrimitiveCell(F,M,Nodes,IT,UT,A,LA,MA,IA,OK)
+    IF(.NOT.OK)RETURN
+    CALL PrimitiveCell(F,M,Nodes,IT,UT,B,LB,MB,IB,OK)
+    IF(.NOT.OK)RETURN
+    IF(IA==IB)THEN
+      MeanSlope=MA
+    ELSE IF(IA==IB+1 .AND. D>0.0_DP)THEN
+      Boundary=ChemicalCoordinate(IA)
+      MeanSlope=MA*((A-Boundary)/D)+MB*((Boundary-B)/D)
+    ELSE
+      MeanSlope=(LA-LB)/D
+    END IF
+    R=1.0_DP
+    IF(D>0.0_DP)R=D/OneMinusExpMinus(D)
+    CALL LogisticPair(A,SA,VA)
+    CALL LogisticPair(B,SB,VB)
+    Term1=LA*SA*VB
+    IF(A< -600.0_DP .OR. B>600.0_DP)THEN
+      CALL OccupationScale(A,LogFactor)
+      IF(B>600.0_DP)THEN
+        LogFactor=LogFactor-B
+      ELSE
+        LogFactor=LogFactor+LOG(VB)
+      END IF
+      Term1=ScaledValue(LA,LogFactor)
+    END IF
+    Term2=SB*(MeanSlope*R)
+    IF(B< -600.0_DP)Term2=ScaledValue(MeanSlope*R,B)
+    Value=ScaledValue(Term1+Term2,MIN(Affinity,0.0_DP)-Reverse*Affinity)
+    OK=Value>=0.0_DP .AND. IEEE_IS_FINITE(Value)
+  END SUBROUTINE BlockedKernelValue
+
+  SUBROUTINE LogisticPair(X,S,V)
+#if defined(WEAKLIB_OMP_OL)
+    !$OMP DECLARE TARGET
+#elif defined(WEAKLIB_OACC)
+    !$ACC ROUTINE SEQ
+#endif
+    REAL(DP),INTENT(in) :: X
+    REAL(DP),INTENT(out) :: S,V
+    REAL(DP) :: Z
+    Z=EXP(-ABS(X))
+    IF(X>=0.0_DP)THEN
+      S=1.0_DP/(1.0_DP+Z);V=Z/(1.0_DP+Z)
+    ELSE
+      S=Z/(1.0_DP+Z);V=1.0_DP/(1.0_DP+Z)
+    END IF
+  END SUBROUTINE LogisticPair
+
+  SUBROUTINE OccupationScale(X,L)
+#if defined(WEAKLIB_OMP_OL)
+    !$OMP DECLARE TARGET
+#elif defined(WEAKLIB_OACC)
+    !$ACC ROUTINE SEQ
+#endif
+    REAL(DP),INTENT(in) :: X
+    REAL(DP),INTENT(out) :: L
+    REAL(DP) :: Z
+    Z=EXP(-ABS(X));L=-LOG(1.0_DP+Z)
+    IF(X<0.0_DP)L=L+X
+  END SUBROUTINE OccupationScale
+
+  REAL(DP) FUNCTION ScaledValue(V,L)RESULT(X)
+#if defined(WEAKLIB_OMP_OL)
+    !$OMP DECLARE TARGET
+#elif defined(WEAKLIB_OACC)
+    !$ACC ROUTINE SEQ
+#endif
+    REAL(DP),INTENT(in) :: V,L
+    X=0.0_DP
+    IF(V==0.0_DP)RETURN
+    IF(ABS(L)<600.0_DP)THEN
+      X=EXP(L)*V
+    ELSE
+      X=SIGN(EXP(LOG(ABS(V))+L),V)
+    END IF
+  END FUNCTION ScaledValue
+
+  REAL(DP) FUNCTION OneMinusExpMinus(X)RESULT(V)
+#if defined(WEAKLIB_OMP_OL)
+    !$OMP DECLARE TARGET
+#elif defined(WEAKLIB_OACC)
+    !$ACC ROUTINE SEQ
+#endif
+    REAL(DP),INTENT(in) :: X
+    IF(X<1.0e-3_DP)THEN
+      V=X*(1.0_DP-X*(0.5_DP-X*(1.0_DP/6.0_DP-X*(1.0_DP/24.0_DP-X*(1.0_DP/120.0_DP-X/720.0_DP)))))
+    ELSE
+      V=1.0_DP-EXP(-X)
+    END IF
+  END FUNCTION OneMinusExpMinus
+
+  REAL(DP) FUNCTION MinimumLeptonEnergy(E1,E3,M2,M4,IMD)RESULT(V)
+#if defined(WEAKLIB_OMP_OL)
+    !$OMP DECLARE TARGET
+#elif defined(WEAKLIB_OACC)
+    !$ACC ROUTINE SEQ
+#endif
+    REAL(DP),INTENT(in) :: E1,E3,M2,M4
+    LOGICAL,INTENT(in) :: IMD
+    REAL(DP) :: Omega,Lo,Hi,U,P2,P4,Q,S,A,R,Root
+    INTEGER :: I
+    Omega=E1-E3
+    IF(IMD)Omega=E1+E3
+    Lo=ABS(E1-E3);Hi=E1+E3
+    IF(IMD)Lo=MAX(Lo,SQRT(MAX(0.0_DP,Omega*Omega-(M4-M2)**2)))
+    U=MAX(M2,M4-Omega)
+    P2=SQRT(MAX(0.0_DP,(U-M2)*(U+M2)))
+    P4=SQRT(MAX(0.0_DP,(U+Omega-M4)*(U+Omega+M4)))
+    IF(P2+P4>=Lo .AND. P2+P4<=Hi)THEN
+      V=U;RETURN
+    END IF
+    V=HUGE(1.0_DP)
+    DO I=1,2
+      Q=MERGE(Lo,Hi,I==1);S=Omega*Omega-Q*Q
+      A=0.5_DP*(M4*M4-M2*M2-S);Root=HUGE(1.0_DP)
+      IF(S==0.0_DP)THEN
+        IF(A>0.0_DP .AND. Omega>0.0_DP)Root=A/(2.0_DP*Omega)+Omega*M2*M2/(2.0_DP*A)
+      ELSE
+        R=SQRT(MAX(0.0_DP,A*A-S*M2*M2))
+        IF(Omega>0.0_DP .AND. A>0.0_DP)THEN
+          Root=(A*A+Q*Q*M2*M2)/(A*Omega+Q*R)
+        ELSE
+          Root=(A*Omega-Q*R)/S
+        END IF
+      END IF
+      V=MIN(V,MAX(U,Root))
+    END DO
+  END FUNCTION MinimumLeptonEnergy
+END MODULE wlLeptonicOpacityTableModule

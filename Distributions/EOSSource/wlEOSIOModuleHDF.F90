@@ -624,9 +624,13 @@ CONTAINS
 
   SUBROUTINE ReadEquationOfStateComPOSETableHDF( EOSTable, FileName )
 
+    USE MPI, ONLY: MPI_INITIALIZED, MPI_COMM_RANK, MPI_COMM_WORLD, MPI_SUCCESS
+
     TYPE(EquationOfStateCompOSETableType), INTENT(inout) :: EOSTable
     CHARACTER(len=*), INTENT(in)                  :: FileName
 
+    LOGICAL                                       :: Describe, MPIIsInitialized
+    INTEGER                                       :: MPIRank, MPIError
     INTEGER, DIMENSION(3)                         :: nPoints
     INTEGER                                       :: nVariables
     INTEGER(HID_T)                                :: file_id
@@ -648,7 +652,13 @@ CONTAINS
 
     CALL ReadEOSMetadataHDF( EOSTable % MD, file_id )
 
-    CALL DescribeEquationOfStateCompOSETable( EOSTable )
+    Describe = .TRUE.
+    CALL MPI_INITIALIZED( MPIIsInitialized, MPIError )
+    IF( MPIError == MPI_SUCCESS .AND. MPIIsInitialized )THEN
+      CALL MPI_COMM_RANK( MPI_COMM_WORLD, MPIRank, MPIError )
+      IF( MPIError == MPI_SUCCESS ) Describe = Describe .AND. MPIRank == 0
+    END IF
+    IF( Describe ) CALL DescribeEquationOfStateCompOSETable( EOSTable )
 
     CALL CloseFileHDF( file_id )
 

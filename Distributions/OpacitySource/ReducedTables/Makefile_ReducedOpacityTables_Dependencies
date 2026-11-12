@@ -1,0 +1,23 @@
+wlLeptonicTableSourceModule.o: wlKindModule.o
+
+wlLeptonicOpacityTableModule.o: \
+  wlKindModule.o \
+  wlEosConstantsModule.o \
+  wlInterpolationUtilitiesModule.o \
+  wlLeptonicTableSourceModule.o
+
+wlChargedLeptonScatteringTableModule.o: \
+  wlKindModule.o \
+  wlEosConstantsModule.o \
+  wlInterpolationUtilitiesModule.o \
+  wlGeneralLeptonScatteringModule.o \
+  wlLeptonicTableSourceModule.o \
+  wlLeptonicOpacityTableModule.o
+
+wlLeptonicOpacityTableIOModule.o: \
+  wlKindModule.o \
+  wlEosConstantsModule.o \
+  wlInterpolationUtilitiesModule.o \
+  wlLeptonicTableSourceModule.o \
+  wlLeptonicOpacityTableModule.o \
+  wlChargedLeptonScatteringTableModule.o

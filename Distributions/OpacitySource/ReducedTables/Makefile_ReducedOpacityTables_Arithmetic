@@ -1,0 +1,39 @@
+WL_TABLE_SAVED_DEFAULT_GOAL := $(.DEFAULT_GOAL)
+# Stable occupation divided differences require their
+# written operation order. Keep the normal optimization level.
+ifndef WL_TABLE_FP_FLAGS
+ifneq ($(strip $(FCOMP)),)
+WL_TABLE_COMPILER_VERSION := $(shell $(FCOMP) --version 2>/dev/null)
+else
+WL_TABLE_COMPILER_VERSION := $(shell $(FORTRAN) --version 2>/dev/null)
+endif
+ifneq ($(findstring GNU,$(WL_TABLE_COMPILER_VERSION)),)
+WL_TABLE_FP_FLAGS = -fno-fast-math -fprotect-parens -ffp-contract=off
+else ifneq ($(findstring Cray,$(WL_TABLE_COMPILER_VERSION)),)
+WL_TABLE_FP_FLAGS = -hfp0 -hnofma
+else ifneq ($(findstring nvfortran,$(WL_TABLE_COMPILER_VERSION)),)
+WL_TABLE_FP_FLAGS = -Kieee -Mnofma
+else ifneq ($(findstring pgfortran,$(WL_TABLE_COMPILER_VERSION)),)
+WL_TABLE_FP_FLAGS = -Kieee -Mnofma
+else ifneq ($(findstring Intel,$(WL_TABLE_COMPILER_VERSION)),)
+WL_TABLE_FP_FLAGS = -fp-model strict -no-fma
+else ifneq ($(findstring Flang,$(WL_TABLE_COMPILER_VERSION)),)
+WL_TABLE_FP_FLAGS = -fno-fast-math -ffp-contract=off
+else ifneq ($(findstring flang,$(WL_TABLE_COMPILER_VERSION)),)
+WL_TABLE_FP_FLAGS = -fno-fast-math -ffp-contract=off
+else ifneq ($(findstring IBM,$(WL_TABLE_COMPILER_VERSION)),)
+WL_TABLE_FP_FLAGS = -qstrict -qfloat=nomaf
+else
+$(error Set WL_TABLE_FP_FLAGS to IEEE/no-reassociation/no-FMA flags for the table lookup compiler)
+endif
+endif
+
+ifneq ($(strip $(FCOMP)),)
+wlLeptonicOpacityTableModule.o wlChargedLeptonScatteringTableModule.o wlLeptonicOpacityTableIOModule.o: %.o: %.F90
+	$(FCOMP) $(FFLAGS) $(filter-out -qrealsize=8,$(F90FLAGS)) $(DEFINES) $(WL_TABLE_FP_FLAGS) $< -o $@
+else
+wlLeptonicOpacityTableModule.o wlChargedLeptonScatteringTableModule.o wlLeptonicOpacityTableIOModule.o: %.o: %.F90
+	$(FORTRAN) -c $(DEFINES) $(FLAGS) $(INCLUDE) $(SUFFIX_f90) $(WL_TABLE_FP_FLAGS) $< -o $@
+endif
+
+.DEFAULT_GOAL := $(WL_TABLE_SAVED_DEFAULT_GOAL)

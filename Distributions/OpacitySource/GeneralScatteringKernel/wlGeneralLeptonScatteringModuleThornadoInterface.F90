@@ -454,7 +454,7 @@ CONTAINS
 
   END SUBROUTINE SelectiDistinctFromProcessIndex
 
-  SUBROUTINE CalculateAllPhout( iE1, iE3, E1, E3, T, Mu_e, Mu_mu, Phout, nL )
+  SUBROUTINE CalculateAllPhout( iE1, iE3, E1, E3, T, Mu_e, Mu_mu, Phout, nL, ProcessMask_Option )
 #if defined(WEAKLIB_OMP_OL)
     !$OMP DECLARE TARGET
 #elif defined(WEAKLIB_OACC)
@@ -465,6 +465,7 @@ CONTAINS
     REAL(DP), INTENT(IN)  :: E1, E3, T, Mu_e, Mu_mu
     REAL(DP), INTENT(OUT) :: Phout(iProcessMax - iProcessMin + 1,nL)
     INTEGER , INTENT(IN)  :: nL
+    LOGICAL, INTENT(IN), OPTIONAL :: ProcessMask_Option(iProcessMax-iProcessMin+1)
 
     REAL(DP) :: costh, Pl_mu
     INTEGER  :: iTh, iL, iProcess, idx, iTrueCase, iCase
@@ -478,11 +479,20 @@ CONTAINS
     REAL(DP) :: R1_th(nDistinctCasesMax)
     REAL(DP) :: R2_th(nDistinctCasesMax)
     REAL(DP) :: R3_th(nDistinctCasesMax)
+    LOGICAL :: NeedCase(nDistinctCasesMax),Wanted(iProcessMax-iProcessMin+1)
 
     Phout  = 0.0d0
     Int_R1 = 0.0d0
     Int_R2 = 0.0d0
     Int_R3 = 0.0d0
+    NeedCase=.FALSE.
+    Wanted=.TRUE.
+    IF(PRESENT(ProcessMask_Option))Wanted=ProcessMask_Option
+    IF(.NOT.ANY(Wanted))RETURN
+    DO iProcess=iProcessMin,iProcessMax
+      idx=iProcess-iProcessMin+1
+      IF(Wanted(idx))NeedCase(iDistinctMap(iProcess))=.TRUE.
+    END DO
 
     ! IF ( ABS(E3 - E1) < 1.0d-10) THEN
     !   IF (nL == 1)  THEN
@@ -500,7 +510,7 @@ CONTAINS
       costh = xa_cos_theta(iTh)
 
       CALL CalculateAllR1R2R3( E1, E3, costh, T, Mu_e, Mu_mu, &
-                               iE1, iE3, iTh, R1_th, R2_th, R3_th )
+                               iE1, iE3, iTh, R1_th, R2_th, R3_th, NeedCase )
 
       DO iL = 1, nL
         Pl_mu = LegendrePolynomial(iL-1, costh) * wa_cos_theta(iTh)
@@ -536,6 +546,12 @@ CONTAINS
       ! opacities in the dilute tails.
       IF( iL == 1 ) Phout(:,iL) = MAX( Phout(:,iL), 0.0_DP )
     END DO
+
+    IF(PRESENT(ProcessMask_Option))THEN
+      DO idx=1,iProcessMax-iProcessMin+1
+        IF(.NOT.ProcessMask_Option(idx))Phout(idx,:)=0.0_DP
+      END DO
+    END IF
 
   END SUBROUTINE CalculateAllPhout
 
@@ -630,7 +646,7 @@ CONTAINS
 
   END SUBROUTINE CalculateAllRoutIntegrated
 
-  SUBROUTINE CalculateAllR1R2R3( E1, E3, costh, T, Mu_e, Mu_mu, iE1, iE3, iTh, R1, R2, R3 )
+  SUBROUTINE CalculateAllR1R2R3( E1, E3, costh, T, Mu_e, Mu_mu, iE1, iE3, iTh, R1, R2, R3, NeedCase_Option )
 #if defined(WEAKLIB_OMP_OL)
     !$OMP DECLARE TARGET
 #elif defined(WEAKLIB_OACC)
@@ -641,6 +657,7 @@ CONTAINS
     REAL(DP), INTENT(OUT) :: R1(nDistinctCasesMax)
     REAL(DP), INTENT(OUT) :: R2(nDistinctCasesMax)
     REAL(DP), INTENT(OUT) :: R3(nDistinctCasesMax)
+    LOGICAL, INTENT(IN), OPTIONAL :: NeedCase_Option(nDistinctCasesMax)
 
     REAL(DP) :: I0(nDistinctCasesMax), I1(nDistinctCasesMax), I2(nDistinctCasesMax)
     INTEGER  :: iCase, iTrueCase, Index2, Index4
@@ -648,10 +665,14 @@ CONTAINS
     ! Ensure unused cases are safely zeroed out
     R1 = 0.0d0; R2 = 0.0d0; R3 = 0.0d0
 
-    CALL CalculateDistinctI0I1I2( E1, E3, costh, T, Mu_e, Mu_mu, I0, I1, I2 )
+    CALL CalculateDistinctI0I1I2( E1, E3, costh, T, Mu_e, Mu_mu, I0, I1, I2, NeedCase_Option )
 
     DO iCase = 1, nDistinctCases
       iTrueCase = ChosenToTrueCaseMap(iCase)
+
+      IF(PRESENT(NeedCase_Option))THEN
+        IF(.NOT.NeedCase_Option(iTrueCase))CYCLE
+      END IF
 
       IF (iTrueCase == i_IMD_m .OR. iTrueCase == i_IMD_p) THEN
 
@@ -756,7 +777,7 @@ CONTAINS
 
   END SUBROUTINE SetChemPotDistinctCases
 
-  SUBROUTINE CalculateDistinctI0I1I2( E1, E3, costh, T, Mu_e, Mu_mu, I0, I1, I2 )
+  SUBROUTINE CalculateDistinctI0I1I2( E1, E3, costh, T, Mu_e, Mu_mu, I0, I1, I2, NeedCase_Option )
 #if defined(WEAKLIB_OMP_OL)
     !$OMP DECLARE TARGET
 #elif defined(WEAKLIB_OACC)
@@ -765,6 +786,7 @@ CONTAINS
 
     REAL(DP), INTENT(IN)  :: E1, E3, costh, T, Mu_e, Mu_mu
     REAL(DP), INTENT(OUT) :: I0(nDistinctCases), I1(nDistinctCases), I2(nDistinctCases)
+    LOGICAL, INTENT(IN), OPTIONAL :: NeedCase_Option(nDistinctCasesMax)
 
     REAL(DP) :: Delta, DeltaA, xMu_l2, xMu_l4, m2, m4, disc, k_val, E_minus, E_plus, Q
     REAL(DP) :: I0m, I1m, I2m, I0p, I1p, I2p
@@ -783,6 +805,9 @@ CONTAINS
     DO iCase=1,nDistinctCases
 
       iTrueCase = ChosenToTrueCaseMap(iCase)
+      IF(PRESENT(NeedCase_Option))THEN
+        IF(.NOT.NeedCase_Option(iTrueCase))CYCLE
+      END IF
       m2        = MassPairDistinct(iTrueCase,1)
       m4        = MassPairDistinct(iTrueCase,2)
 
