@@ -5,6 +5,7 @@ MODULE wlInterpolationUtilitiesModule
   IMPLICIT NONE
   PRIVATE
 
+
   PUBLIC :: Index1D
   PUBLIC :: Index1D_Lin
   PUBLIC :: Index1D_Log
@@ -13,7 +14,7 @@ MODULE wlInterpolationUtilitiesModule
   PUBLIC :: GetIndexAndDelta_Log
 
   PUBLIC :: Linear
-  PUBLIC :: BiLinear
+  PUBLIC :: BiLinear, dBiLineardX1, dBiLineardX2
   PUBLIC :: TriLinear
   PUBLIC :: TetraLinear
   PUBLIC :: PentaLinear
@@ -226,7 +227,13 @@ CONTAINS
 
     ddX1 = One - dX1
 
-    Linear = ddX1 * p0 + dX1 * p1 
+    ! An exactly constant tabulated field must remain constant; this
+    ! preserves exact tabulated zeros before logarithmic reconstruction.
+    IF( p0 == p1 )THEN
+      Linear = p0
+    ELSE
+      Linear = ddX1 * p0 + dX1 * p1
+    END IF
 
     RETURN
   END FUNCTION Linear
@@ -887,7 +894,12 @@ CONTAINS
     REAL(dp), INTENT(in) :: dY1, dY2, aY1, aY2, OS, Table(1:,1:,1:,1:)
     REAL(dp) :: Interpolant, dIdY1, dIdY2
 
-    REAL(dp) :: p00, p10, p01, p11
+    ! Optional slopes of the interpolated log10 table with respect to its
+    ! two cell fractions, before multiplying by Interpolant+OS and aY1/aY2.
+    ! Shape(2), dimensionless. Same corners/incident cell as dIdY1/dIdY2.
+    ! Export already-required slopes so callers can reuse the full gradient
+    ! without dividing by a zero/tiny interpolant or changing product order.
+    REAL(dp) :: p00, p10, p01, p11, LogTableDerivative(2)
 
     p00 = Table(iX1, iX2, iY1  , iY2  )
     p10 = Table(iX1, iX2, iY1+1, iY2  )
@@ -900,13 +912,10 @@ CONTAINS
             ( p00, p10, p01, p11, &
               dY1, dY2) ) - OS
 
-    dIdY1 &
-      = (Interpolant + OS) * aY1 &
-          * dBiLineardX1( p00, p10, p01, p11, dY2 )
-
-    dIdY2 &
-      = (Interpolant + OS) * aY2 &
-          * dBiLineardX2( p00, p10, p01, p11, dY1 )
+    LogTableDerivative(1) = dBiLineardX1( p00, p10, p01, p11, dY2 )
+    LogTableDerivative(2) = dBiLineardX2( p00, p10, p01, p11, dY1 )
+    dIdY1 = (Interpolant + OS) * aY1 * LogTableDerivative(1)
+    dIdY2 = (Interpolant + OS) * aY2 * LogTableDerivative(2)
 
   END SUBROUTINE LinearInterpDeriv2D_4DArray_2DAligned_Point
 
@@ -1118,6 +1127,7 @@ CONTAINS
                 dY1, dY2, dY3 )
 
   END SUBROUTINE LinearInterpDeriv4D_4DArray_Point
+
 
 
 END MODULE wlInterpolationUtilitiesModule

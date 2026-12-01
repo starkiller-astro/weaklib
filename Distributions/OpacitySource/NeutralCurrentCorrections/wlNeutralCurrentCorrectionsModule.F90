@@ -2,11 +2,18 @@ MODULE wlNeutralCurrentCorrectionsModule
 
   USE wlKindModule, ONLY: DP
 
+
   IMPLICIT NONE
   PRIVATE
 
   PUBLIC :: ComputeNCWeakMagnetismCorrection
   PUBLIC :: ComputeNCManyBodyCorrection
+
+
+  ! Parameters of the existing axial-response fit, shared by both evaluators.
+  REAL(DP), PARAMETER :: MB_A0 = 920.0_DP, MB_B0 = 3.05_DP
+  REAL(DP), PARAMETER :: MB_C0 = 6140.0_DP, MB_D0 = 1.5e13_DP
+  REAL(DP), PARAMETER :: MB_GA52 = 5.0_DP*1.26_DP**2
 
   INTERFACE ComputeNCManyBodyCorrection
     MODULE PROCEDURE ComputeNCManyBodyCorrection_Scalar
@@ -204,29 +211,26 @@ MODULE wlNeutralCurrentCorrectionsModule
     REAL(DP), INTENT(out) :: S_tot
 
 
-    REAL(DP), PARAMETER   :: A_0 = 920.d0
-    REAL(DP), PARAMETER   :: B_0 = 3.05d0
-    REAL(DP), PARAMETER   :: C_0 = 6140.d0
-    REAL(DP), PARAMETER   :: D_0 = 1.5d+13
-    REAL(DP), PARAMETER   :: ga = 1.26d0   ! axial charge of the nucleon
-    REAL(DP), PARAMETER   :: ga52 = 5.d0 * ga**2
     REAL(DP)              :: A             ! fitting formula parameter
     REAL(DP)              :: B             ! fitting formula parameter
     REAL(DP)              :: C             ! fitting formula parameter
     REAL(DP)              :: S_A           ! fitting formula parameter
     REAL(DP)              :: S_V           ! fitting formula parameter
 
-    A       = A_0 * ( brydns * ( 1.d0 - Yp + Yp**2 ) )/( tmev**1.22d0 )
-    B       = b_0/( tmev**0.75d0 )
-    C       = C_0 * ( brydns * Yp * ( 1.d0 - Yp ) )/ ( tmev**0.5d0 ) + D_0 * brydns**4/( tmev**6 )
+    A       = MB_A0 * ( brydns * ( 1.d0 - Yp + Yp**2 ) )/( tmev**1.22d0 )
+    B       = MB_B0/( tmev**0.75d0 )
+    C       = MB_C0 * ( brydns * Yp * ( 1.d0 - Yp ) )/ ( tmev**0.5d0 ) + MB_D0 * brydns**4/( tmev**6 )
     S_A     = 1.d0/( 1.d0 + A * ( 1.d0 + B * exp(-C) ) )
     S_V     = 1.d0
 
-    S_tot   = ( ga52 * S_A + ( 1.d0 - Yp ) * S_V )/( ga52 + ( 1.d0 - Yp ) )
+    S_tot   = ( MB_GA52 * S_A + ( 1.d0 - Yp ) * S_V )/( MB_GA52 + ( 1.d0 - Yp ) )
 
     RETURN
 
   END SUBROUTINE ComputeNCManyBodyCorrection_Scalar
+
+
+
 
   SUBROUTINE ComputeNCManyBodyCorrection_Vector &
     ( iP_B, iP_E, D, T, Yp, S_tot )

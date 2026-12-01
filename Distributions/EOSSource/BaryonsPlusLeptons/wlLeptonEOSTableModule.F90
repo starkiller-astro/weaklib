@@ -1,5 +1,7 @@
 MODULE wlLeptonEOSTableModule
 
+
+  USE MPI, ONLY: MPI_Abort, MPI_COMM_WORLD
   USE wlKindModule, ONLY: dp
   USE wlEosConstantsModule, ONLY: &
     ergmev, cm3fm3, kmev, kmev_inv, rmu, pi, hbarc_Default => hbarc
@@ -11,6 +13,7 @@ MODULE wlLeptonEOSTableModule
   INTEGER, PARAMETER, PUBLIC :: iTempMax=201, iDenMax=541
   INTEGER, PARAMETER, PUBLIC :: nPairExtensionPoints=1025
   INTEGER, PARAMETER :: nPairQuadraturePoints=128
+  INTEGER, PARAMETER :: nClassicalPairTerms=16
   INTEGER, PARAMETER, PUBLIC :: nPairDensityTerms=7
   ! Explicit preset for the supplied muon Helm tables. These CGS inputs
   ! belong to this table model, not to the global weak-interaction constants.
@@ -20,6 +23,7 @@ MODULE wlLeptonEOSTableModule
       1.3806490000000002e-16_DP, &
       1.0545718176461563e-27_DP * 29979245800.0_DP, &
       6.02214076e23_DP ]
+
 
   TYPE, PUBLIC :: HelmTableType
 
@@ -131,7 +135,7 @@ CONTAINS
     series1 = 0.0_DP
     series2 = 0.0_DP
     term = 1.0_DP
-    DO j = 1, 16
+    DO j = 1, nClassicalPairTerms
       term = term * ( 16.0_DP - REAL((2*j-1)**2,DP) ) &
                   / ( 8.0_DP * REAL(j,DP) * a )
       series = series + term
@@ -148,6 +152,7 @@ CONTAINS
             / ( Temperature * Temperature )
 
   END SUBROUTINE ComputeClassicalPairScales
+
 
   SUBROUTINE AllocateHelmholtzTable( HelmTable, nPoints )
 
@@ -319,7 +324,11 @@ CONTAINS
 
     IF (istat .ne. 0) THEN
       WRITE(*,*) 'Cannot open HelmTable % table.dat!'
-      STOP
+      BLOCK
+        INTEGER :: AbortStatus
+        ! This existing fatal branch must terminate all MPI ranks.
+        CALL MPI_Abort( MPI_COMM_WORLD, 1, AbortStatus )
+      END BLOCK
     ENDIF
 
     !..read the helmholtz free energy table

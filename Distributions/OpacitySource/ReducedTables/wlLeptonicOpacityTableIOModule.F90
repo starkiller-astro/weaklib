@@ -11,9 +11,17 @@ MODULE wlLeptonicOpacityTableIOModule
   IMPLICIT NONE
   PRIVATE
   PUBLIC :: ReadLeptonicOpacityTables,FinalizeLeptonicOpacityTables,GetLoadedLeptonicTables
+  ! Family order used by table selection and readiness. Charge/direction
+  ! channels remain owned by the corresponding physical kernel mapping.
+  INTEGER, PARAMETER, PUBLIC :: nLeptonicTableProcesses = 5
+  INTEGER, PARAMETER, PUBLIC :: iLeptonicTable_NES = 1
+  INTEGER, PARAMETER, PUBLIC :: iLeptonicTable_NMS = 2
+  INTEGER, PARAMETER, PUBLIC :: iLeptonicTable_LFE = 3
+  INTEGER, PARAMETER, PUBLIC :: iLeptonicTable_LFC = 4
+  INTEGER, PARAMETER, PUBLIC :: iLeptonicTable_IMD = 5
 CONTAINS
   SUBROUTINE GetLoadedLeptonicTables(Loaded,EnergyCount)
-    LOGICAL,INTENT(OUT) :: Loaded(5)
+    LOGICAL,INTENT(OUT) :: Loaded(nLeptonicTableProcesses)
     INTEGER,INTENT(OUT) :: EnergyCount
     Loaded=LeptonicTablesReady .AND. SourceFields([4,8,12,13,14])>0
     EnergyCount=0
@@ -167,8 +175,10 @@ CONTAINS
     IF(ANY(.NOT.IEEE_IS_FINITE(SourceValues)))GOTO 900
     CALL CloseFiles
     IF(Error/=0)GOTO 910
-    CALL PrepareMixedLeptonTables
-    CALL PrepareChargedLeptonScatteringTables
+    CALL PrepareMixedLeptonTables(Error)
+    IF(Error/=0)GOTO 910
+    CALL PrepareChargedLeptonScatteringTables(Error)
+    IF(Error/=0)GOTO 910
     CALL MarkLeptonicTablesReady
     CALL ReleaseLeptonicSourceData
     Status=0
@@ -176,9 +186,7 @@ CONTAINS
 900 CONTINUE
     CALL CloseFiles
 910 CONTINUE
-    IF(ALLOCATED(SourceAxes))DEALLOCATE(SourceAxes)
-    IF(ALLOCATED(SourceValues))DEALLOCATE(SourceValues)
-    SourceFields=0; SourceShape=0
+    CALL FinalizeLeptonicOpacityTables
   CONTAINS
     SUBROUTINE CloseFiles
       INTEGER :: I,CloseError

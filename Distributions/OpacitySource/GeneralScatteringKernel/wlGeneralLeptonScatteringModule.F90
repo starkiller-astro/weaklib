@@ -61,6 +61,8 @@
 
 MODULE wlGeneralLeptonScatteringModule
 
+
+  USE MPI, ONLY: MPI_Abort, MPI_COMM_WORLD
   USE wlKindModule,         ONLY: dp
   USE wlEosConstantsModule, ONLY: &
     pi, Gw_MeV, hbarc, sin2W, me, cvel
@@ -203,6 +205,7 @@ MODULE wlGeneralLeptonScatteringModule
   !--- Default quadrature resolution ---
   REAL(DP), PARAMETER :: tfac           = 100.0d0
   REAL(DP), PARAMETER :: ExponentLimit    = 100.0d0
+  REAL(DP), PARAMETER :: LeptonBalanceSeriesThreshold = 1.0e-3_DP
   INTEGER, PARAMETER  :: nE3_default    = 32   ! GL points for E3 integral in opacity
   INTEGER, PARAMETER  :: nTheta_default = 16   ! GL points for costheta in opacity
   INTEGER, PARAMETER  :: nPhi_default   = 16   ! GL points for costheta in opacity
@@ -253,7 +256,11 @@ CONTAINS
     pArrow = INDEX(s, ' -> ')
     IF (pArrow <= 0) THEN
       WRITE(*,*) 'ProcessIndexFromReactionString: missing "->" in: ', TRIM(reac)
-      STOP
+      BLOCK
+        INTEGER :: AbortStatus
+        ! This existing fatal branch must terminate all MPI ranks.
+        CALL MPI_Abort( MPI_COMM_WORLD, 1, AbortStatus )
+      END BLOCK
     END IF
 
     ALLOCATE( lhs, SOURCE=TRIM(s(1:pArrow-1)) )
@@ -262,13 +269,21 @@ CONTAINS
     CALL ParseSide(lhs, nu_in, l_in, ios)
     IF (ios /= 0) THEN
       WRITE(*,*) 'ProcessIndexFromReactionString: bad LHS: ', TRIM(reac)
-      STOP
+      BLOCK
+        INTEGER :: AbortStatus
+        ! This existing fatal branch must terminate all MPI ranks.
+        CALL MPI_Abort( MPI_COMM_WORLD, 1, AbortStatus )
+      END BLOCK
     END IF
 
     CALL ParseSide(rhs, nu_out, l_out, ios)
     IF (ios /= 0) THEN
       WRITE(*,*) 'ProcessIndexFromReactionString: bad RHS: ', TRIM(reac)
-      STOP
+      BLOCK
+        INTEGER :: AbortStatus
+        ! This existing fatal branch must terminate all MPI ranks.
+        CALL MPI_Abort( MPI_COMM_WORLD, 1, AbortStatus )
+      END BLOCK
     END IF
 
     !------------------------------------------------------------
@@ -307,7 +322,11 @@ CONTAINS
     !------------------------------------------------------------
     IF (TRIM(nu_in) /= TRIM(nu_out) .OR. TRIM(l_in) /= TRIM(l_out)) THEN
       WRITE(*,*) 'ProcessIndexFromReactionString: non-elastic reaction not mapped: ', TRIM(reac)
-      STOP
+      BLOCK
+        INTEGER :: AbortStatus
+        ! This existing fatal branch must terminate all MPI ranks.
+        CALL MPI_Abort( MPI_COMM_WORLD, 1, AbortStatus )
+      END BLOCK
     END IF
 
     SELECT CASE (TRIM(nu_in))
@@ -362,7 +381,11 @@ CONTAINS
 
     IF (ProcessIndex < 0) THEN
       WRITE(*,*) 'ProcessIndexFromReactionString: unsupported reaction: ', TRIM(reac)
-      STOP
+      BLOCK
+        INTEGER :: AbortStatus
+        ! This existing fatal branch must terminate all MPI ranks.
+        CALL MPI_Abort( MPI_COMM_WORLD, 1, AbortStatus )
+      END BLOCK
     END IF
 
   CONTAINS
@@ -492,7 +515,11 @@ CONTAINS
 
     CASE DEFAULT
       WRITE(*,*) 'ReactionStringFromProcessIndex: unsupported ProcessIndex = ', ProcessIndex
-      STOP
+      BLOCK
+        INTEGER :: AbortStatus
+        ! This existing fatal branch must terminate all MPI ranks.
+        CALL MPI_Abort( MPI_COMM_WORLD, 1, AbortStatus )
+      END BLOCK
     END SELECT
 
     reac = TRIM(s)
@@ -593,7 +620,11 @@ CONTAINS
 
     CASE DEFAULT
       WRITE(*,*) 'Error: Unrecognized ProcessIndex: ', ProcessIndex
-      STOP
+      BLOCK
+        INTEGER :: AbortStatus
+        ! This existing fatal branch must terminate all MPI ranks.
+        CALL MPI_Abort( MPI_COMM_WORLD, 1, AbortStatus )
+      END BLOCK
     END SELECT
 
   END SUBROUTINE SelectLambdaFromProcessIndex
@@ -766,7 +797,11 @@ CONTAINS
 
     IF (ProcessIndex /= 33 .AND. ProcessIndex /= 34) THEN
       WRITE(*,*) 'Error: InverseMuonDecayOpacity requires ProcessIndex=33 or 34.'
-      STOP
+      BLOCK
+        INTEGER :: AbortStatus
+        ! This existing fatal branch must terminate all MPI ranks.
+        CALL MPI_Abort( MPI_COMM_WORLD, 1, AbortStatus )
+      END BLOCK
     END IF
     CALL SelectLambdaFromProcessIndex(ProcessIndex, lam1, lam2, lam3)
 
@@ -834,7 +869,11 @@ CONTAINS
 
     IF (ProcessIndex /= 33 .AND. ProcessIndex /= 34) THEN
       WRITE(*,*) 'Error: InverseMuonDecayEmissivity requires ProcessIndex=33 or 34.'
-      STOP
+      BLOCK
+        INTEGER :: AbortStatus
+        ! This existing fatal branch must terminate all MPI ranks.
+        CALL MPI_Abort( MPI_COMM_WORLD, 1, AbortStatus )
+      END BLOCK
     END IF
     CALL SelectLambdaFromProcessIndex(ProcessIndex, lam1, lam2, lam3)
 
@@ -1431,6 +1470,8 @@ CONTAINS
   ! Evaluates I_s (s=0, 1, 2) defined in Guo 2020 Eq. 6:
   ! I_s = \int_{E_-}^{\infty} dE_2 E_2^s f_2(E_2) [1 - f_4(E_2 + \Delta)]
   !================================================================================
+
+
   SUBROUTINE Compute_Is_Integrals( E1, E3, E_minus, T, xMu_l2, xMu_l4, I0, I1, I2 )
 #if defined(WEAKLIB_OMP_OL)
     !$OMP DECLARE TARGET
@@ -1446,7 +1487,7 @@ CONTAINS
     ! the complete divided difference, rather than replacing it by only its
     ! xi=0 limit.  The O(xi^4) truncation and floating-point subtraction
     ! errors are both below about 1.e-12 at the branch point.
-    REAL(DP), PARAMETER :: xi_tol = 1.0d-3
+    REAL(DP), PARAMETER :: xi_tol = LeptonBalanceSeriesThreshold
 
     REAL(DP) :: xi, y, eta, eta_prime
     REAL(DP) :: F0_eta, F1_eta, F2_eta
@@ -1852,7 +1893,7 @@ CONTAINS
 #elif defined(WEAKLIB_OACC)
     !$ACC ROUTINE SEQ
 #endif
-    REAL(DP), INTENT(IN) :: E, mu, T
+    REAL(DP), INTENT(IN)  :: E, mu, T
     REAL(DP) :: FD, x, z
 
     x = ( E-mu ) / T
@@ -1898,7 +1939,7 @@ CONTAINS
   SUBROUTINE Integrate_Is_GL(E1,E3,T,mu2,mu4,a,b,n,I0,I1,I2)
     REAL(DP), INTENT(IN)  :: E1,E3,T,mu2,mu4,a,b
     INTEGER , INTENT(IN)  :: n
-    REAL(DP), INTENT(OUT) :: I0,I1,I2
+    REAL(DP), INTENT(OUT) :: I0, I1, I2
 
     REAL(DP), ALLOCATABLE :: x(:), w(:)
     REAL(DP) :: E2, wt, f2, f4, E4, kern

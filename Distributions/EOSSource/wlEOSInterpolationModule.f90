@@ -1,5 +1,7 @@
 MODULE wlEOSInterpolationModule
 
+
+  USE MPI, ONLY: MPI_Abort, MPI_COMM_WORLD
   USE wlKindModule,                 ONLY: &
     dp
   USE wlInterpolationModule,        ONLY: &
@@ -45,14 +47,14 @@ CONTAINS
     LOGICAL,  DIMENSION(:), OPTIONAL, INTENT(in)  :: MaskVar
     REAL(dp), DIMENSION(:,:),         INTENT(out) :: Interpolants 
 
-    REAL(dp) :: p000, p100, p010, p001, p011, p101, p110, p111, epsilon
+    REAL(dp) :: p000, p100, p010, p001, p011, p101, p110, p111, EpsilonValue
     REAL(dp), DIMENSION(:,:), ALLOCATABLE :: delta
     INTEGER :: i, j, dim1, dim2, dim3
     INTEGER, DIMENSION(:), ALLOCATABLE :: il1, il2, il3
     LOGICAL, DIMENSION(:), ALLOCATABLE  :: work_mask
     INTEGER                             :: Masksize
 
-    epsilon = 1.d-200
+    EpsilonValue = 1.d-200
 
     Masksize = SIZE( x2 )
     dim1     = SIZE( TS % States(1) % Values )
@@ -226,14 +228,14 @@ CONTAINS
     REAL(dp), DIMENSION(:,:),         INTENT(out) :: Interpolants 
 
     REAL(dp), DIMENSION(:,:,:), INTENT(out) :: Derivatives 
-    REAL(dp) :: p000, p100, p010, p001, p011, p101, p110, p111, epsilon
+    REAL(dp) :: p000, p100, p010, p001, p011, p101, p110, p111, EpsilonValue
     REAL(dp), DIMENSION(:,:), ALLOCATABLe :: alpha, delta
     INTEGER :: i, j, dim1, dim2, dim3
     INTEGER, DIMENSION(:), ALLOCATABLE :: il1, il2, il3
     LOGICAL, DIMENSION(:), ALLOCATABLE  :: work_mask
     INTEGER                             :: Masksize
 
-    epsilon = 1.d-200
+    EpsilonValue = 1.d-200
 
     Masksize = SIZE( x2 )
     dim1     = SIZE( TS % States(1) % Values )
@@ -445,13 +447,13 @@ CONTAINS
     INTEGER,                    INTENT(in) :: Axis
     INTEGER,  DIMENSION(:,:,:), INTENT(in) :: Repaired
 
-    INTEGER :: i, j, k, count
+    INTEGER :: i, j, k, EntryCount
 
     97 FORMAT ("Table not monotonic in rho at (Nrho, NT, NYe) = ", 3(1x,i4) )
     98 FORMAT ("Table not monotonic in T at (Nrho, NT, NYe) = ", 3(1x,i4) )
     99 FORMAT ("Table not monotonic in Ye at (Nrho, NT, NYe) = ", 3(1x,i4) )
  
-    count = 0
+    EntryCount = 0
     
     SELECT CASE ( Axis ) 
      
@@ -465,7 +467,7 @@ CONTAINS
               WRITE (*,97) i, j, k
               WRITE (*,*) "Repaired =", Repaired(i,j,k), Repaired(i+1,j,k), Repaired(i-1,j,k), &
                 Repaired(i,j+1,k), Repaired(i,j-1,k), Repaired(i,j,k+1), Repaired(i,j,k-1)
-              count = count + 1
+              EntryCount = EntryCount + 1
             END IF
           END DO
         END DO
@@ -481,7 +483,7 @@ CONTAINS
               WRITE (*,98) i, j, k
               WRITE (*,*) "Repaired =", Repaired(i,j,k), Repaired(i+1,j,k), Repaired(i-1,j,k), &
                 Repaired(i,j+1,k), Repaired(i,j-1,k), Repaired(i,j,k+1), Repaired(i,j,k-1)
-              count = count + 1
+              EntryCount = EntryCount + 1
             END IF
           END DO
         END DO
@@ -497,17 +499,21 @@ CONTAINS
               WRITE (*, 99) i, j, k
               WRITE (*,*) "Repaired =", Repaired(i,j,k), Repaired(i+1,j,k), Repaired(i-1,j,k), &
                 Repaired(i,j+1,k), Repaired(i,j-1,k), Repaired(i,j,k+1), Repaired(i,j,k-1)
-              count = count + 1
+              EntryCount = EntryCount + 1
           END DO
         END DO
       END DO
 
     CASE DEFAULT
       WRITE (*,*) "Invalid Axis", Axis
-      STOP
+      BLOCK
+        INTEGER :: AbortStatus
+        ! This existing fatal branch must terminate all MPI ranks.
+        CALL MPI_Abort( MPI_COMM_WORLD, 1, AbortStatus )
+      END BLOCK
 
     END SELECT
-    WRITE (*,*) count, " Non-monotonic out of " , NYe*NT*Nrho
+    WRITE (*,*) EntryCount, " Non-monotonic out of " , NYe*NT*Nrho
 
   END SUBROUTINE MonotonicityCheck
 

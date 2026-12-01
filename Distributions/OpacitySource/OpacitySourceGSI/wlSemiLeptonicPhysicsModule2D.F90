@@ -26,6 +26,7 @@ MODULE wlSemiLeptonicPhysicsModule2D
    pi, Gw_MeV, ga, gv, mpi, Vud, mn, mp, &
    massA, massV, gamma_p, gamma_n
 
+
   IMPLICIT NONE
   PRIVATE
 
@@ -91,6 +92,7 @@ MODULE wlSemiLeptonicPhysicsModule2D
     REAL(DP) :: cplA2, cplB2, cplC2, cplD2
   END TYPE AmpCoeffsType
 
+
   ! Hidden output-unit control for opacity channels.
   ! Output is in cm^-1 (hbarc in MeV cm); output_in_km_inverse = .false.
   ! makes opacity_unit_factor exactly 1. NOTE: the km switch is unused and
@@ -110,6 +112,15 @@ MODULE wlSemiLeptonicPhysicsModule2D
   PUBLIC :: opacity_unit_factor
 
 CONTAINS
+
+
+
+
+
+
+
+
+
 
 !=======================================================================
 !  Calc_AmpCoeffs: per-call amplitude coefficients (node-independent)
@@ -154,6 +165,7 @@ SUBROUTINE Calc_AmpCoeffs( Mass2, Mass4, U2, U4, anti, IncludeCorrections, C )
 END SUBROUTINE Calc_AmpCoeffs
 
 !!! calculate the amplitudes, keep the following unchanged
+
 SUBROUTINE Calc_Ampsq( Enu, E2, E3, Mass2, Mass3, Mass4, U2, U4, ReactionIndex, IncludeCorrections, Coeffs, Ampsq )
 
   REAL(DP), INTENT(IN)  :: Enu, E2, E3, Mass2, Mass3, Mass4, U2, U4
@@ -504,6 +516,7 @@ SUBROUTINE Calc_Ampsq( Enu, E2, E3, Mass2, Mass3, Mass4, U2, U4, ReactionIndex, 
 
 END SUBROUTINE Calc_Ampsq
 
+
 PURE SUBROUTINE Calc_PseudoscalarMoments( A, B, Z, Moments, Valid )
 #if defined(WEAKLIB_OMP_OL)
     !$OMP DECLARE TARGET
@@ -824,6 +837,7 @@ SUBROUTINE Q0_Window_Envelope( s3, Enu, P2, Mass3, Mass4, U4mE2, q0_cap, &
   REAL(DP), INTENT(IN)  :: s3, Enu, P2, Mass3, Mass4, U4mE2, q0_cap
   REAL(DP), INTENT(OUT) :: xq0_min, xq0_max
   LOGICAL , INTENT(OUT) :: found
+  REAL(DP) :: MomentumDifference, MomentumSum, StableInvariant(2)
 #if defined(WEAKLIB_OMP_OL)
     !$OMP DECLARE TARGET
 #elif defined(WEAKLIB_OACC)
@@ -833,6 +847,13 @@ SUBROUTINE Q0_Window_Envelope( s3, Enu, P2, Mass3, Mass4, U4mE2, q0_cap, &
   REAL(DP) :: W, D, S, tol, y(2)
   INTEGER  :: iP, ir, nRoot
 
+  ! Same invariants (Enu-shift)^2-(Enu-/+P2)^2, with the common
+  ! Enu cancelled BEFORE rounding the two large energy/momentum terms.
+  ! This is a numerical evaluation repair, not a new kinematic window.
+  MomentumDifference=P2-U4mE2
+  MomentumSum=-P2-U4mE2
+  StableInvariant(1)=MomentumDifference*(2.0_DP*Enu+MomentumSum)
+  StableInvariant(2)=MomentumSum*(2.0_DP*Enu+MomentumDifference)
   W   = Enu - U4mE2
   D   = ABS( Enu - P2 )
   S   = Enu + P2
@@ -848,7 +869,7 @@ SUBROUTINE Q0_Window_Envelope( s3, Enu, P2, Mass3, Mass4, U4mE2, q0_cap, &
 
   ! ... or the collinear configurations (both roots, cancellation-free)
   DO iP = 1, 2
-    CALL Collinear_Roots( W, MERGE( D, S, iP == 1 ), Mass3, Mass4, nRoot, y )
+    CALL Collinear_Roots(W,MERGE(D,S,iP==1),Mass3,Mass4,nRoot,y,Invariant_Option=StableInvariant(iP))
     DO ir = 1, nRoot
       CALL AcceptRoot( y(ir) )
     END DO
@@ -915,11 +936,14 @@ END SUBROUTINE Q0_Window_Envelope
 !  threshold (no spurious lam < 0 from round-off). Squaring admits
 !  E3 < 0: callers apply their own sign test.
 !=======================================================================
-SUBROUTINE Collinear_Roots( W, P, Mass3, Mass4, nRoot, y )
+SUBROUTINE Collinear_Roots( W, P, Mass3, Mass4, nRoot, y &
+                          , Invariant_Option &
+                          )
 
   REAL(DP), INTENT(IN)  :: W, P, Mass3, Mass4
   INTEGER , INTENT(OUT) :: nRoot
   REAL(DP), INTENT(OUT) :: y(2)
+  REAL(DP),INTENT(in),OPTIONAL::Invariant_Option
 #if defined(WEAKLIB_OMP_OL)
     !$OMP DECLARE TARGET
 #elif defined(WEAKLIB_OACC)
@@ -931,6 +955,7 @@ SUBROUTINE Collinear_Roots( W, P, Mass3, Mass4, nRoot, y )
   nRoot = 0
   y     = 0.0d0
   sInv = ( W - P )*( W + P )
+  IF(PRESENT(Invariant_Option))sInv=Invariant_Option
   a    = sInv + Mass4**2 - Mass3**2
   lam  = ( sInv - (Mass4 + Mass3)**2 )*( sInv - (Mass4 - Mass3)**2 )
   IF( lam < 0.0d0 ) RETURN

@@ -1,5 +1,7 @@
 MODULE wlLeptonPhotonGasEOS
 
+
+  USE MPI, ONLY: MPI_Abort, MPI_COMM_WORLD
   USE wlKindModule, ONLY: dp
   USE wlLeptonEOSTableModule, ONLY: &
     HelmTableType, ComputeClassicalPairScales, nPairDensityTerms
@@ -25,6 +27,7 @@ MODULE wlLeptonPhotonGasEOS
   TYPE, PRIVATE :: LeptonFreeEnergyType
     REAL(DP) :: F, FT, FTT, Fn, nFTn, nnFnn
   END TYPE LeptonFreeEnergyType
+
 
   TYPE, PUBLIC :: LeptonGasType
 
@@ -74,7 +77,7 @@ CONTAINS
 
   ! Wrapper to make this call easy
   SUBROUTINE GetPhotonLeptonGasEOS(D, T, Ye, Ym, &
-    HelmTableElectrons, HelmTableMuons, P, E, S)
+    HelmTableElectrons, HelmTableMuons, P, E, S, EnergyCompositionDerivatives_Option, Error_Option)
 #if defined(WEAKLIB_OMP_OL)
     !$OMP DECLARE TARGET
 #elif defined(WEAKLIB_OACC)
@@ -85,11 +88,16 @@ CONTAINS
     TYPE(HelmTableType), INTENT(IN) :: HelmTableElectrons
     TYPE(HelmTableType), INTENT(IN) :: HelmTableMuons
     REAL(DP), INTENT(OUT) :: P, E, S
+    REAL(DP), INTENT(OUT), OPTIONAL :: EnergyCompositionDerivatives_Option(2)
+    INTEGER, INTENT(OUT), OPTIONAL :: Error_Option
+    INTEGER :: ResponseError
 
     ! LOCAL
     TYPE(PhotonGasType) :: PhotonGasState
     TYPE(LeptonGasType) :: LeptonGasState
 
+    IF(PRESENT(Error_Option))Error_Option=0
+    IF(PRESENT(EnergyCompositionDerivatives_Option))EnergyCompositionDerivatives_Option=0.0_DP
     P = 0.0_dp
     E = 0.0_dp
     S = 0.0_dp
@@ -110,7 +118,16 @@ CONTAINS
     LeptonGasState % T   = T
     LeptonGasState % yL  = Ye
 
+    IF(PRESENT(EnergyCompositionDerivatives_Option))THEN
+      CALL LeptonGasEOS(HelmTableElectrons,LeptonGasState,Error_Option=ResponseError, &
+        EnergyCompositionDerivative_Option=EnergyCompositionDerivatives_Option(1))
+      IF(ResponseError/=0)THEN
+        IF(PRESENT(Error_Option))Error_Option=ResponseError
+        RETURN
+      END IF
+    ELSE
     CALL LeptonGasEOS(HelmTableElectrons, LeptonGasState)
+    END IF
 
     P = P + LeptonGasState % p
     E = E + LeptonGasState % e
@@ -121,7 +138,16 @@ CONTAINS
     LeptonGasState % T   = T
     LeptonGasState % yL  = Ym
 
+    IF(PRESENT(EnergyCompositionDerivatives_Option))THEN
+      CALL LeptonGasEOS(HelmTableMuons,LeptonGasState,Error_Option=ResponseError, &
+        EnergyCompositionDerivative_Option=EnergyCompositionDerivatives_Option(2))
+      IF(ResponseError/=0)THEN
+        IF(PRESENT(Error_Option))Error_Option=ResponseError
+        RETURN
+      END IF
+    ELSE
     CALL LeptonGasEOS(HelmTableMuons, LeptonGasState)
+    END IF
 
     P = P + LeptonGasState % p
     E = E + LeptonGasState % e
@@ -177,7 +203,7 @@ CONTAINS
 
   END SUBROUTINE PhotonGasEOS
 
-  SUBROUTINE LeptonGasEOS(HelmTable, LeptonGasState)
+  SUBROUTINE LeptonGasEOS(HelmTable, LeptonGasState, MuDerivatives_Option, Error_Option, EnergyCompositionDerivative_Option)
 #if defined(WEAKLIB_OMP_OL)
     !$OMP DECLARE TARGET
 #elif defined(WEAKLIB_OACC)
@@ -187,6 +213,14 @@ CONTAINS
     !..input arguments
     TYPE(HelmTableType), INTENT(IN)    :: HelmTable
     TYPE(LeptonGasType), INTENT(INOUT) :: LeptonGasState
+    ! Optional response of the SAME free-energy potential: dmu/dT [MeV/K]
+    ! and dmu/dYL [MeV]. No extra EOS inversion or finite differences.
+    REAL(DP), INTENT(OUT), OPTIONAL :: MuDerivatives_Option(2)
+    INTEGER, INTENT(OUT), OPTIONAL :: Error_Option
+    ! d(specific internal energy)/dYL [erg/g], at fixed rho,T, from
+    ! the SAME free energy as the value. The even pair energy has zero
+    ! derivative at YL=0; never recover this derivative via rho/YL*dedr.
+    REAL(DP), INTENT(OUT), OPTIONAL :: EnergyCompositionDerivative_Option
 
     !..declare local variables
 
@@ -217,6 +251,12 @@ CONTAINS
     REAL(DP) :: DiluteWeight(6)
     TYPE(LeptonGasType) :: DiluteState
     TYPE(LeptonFreeEnergyType) :: DilutePotential
+    REAL(DP) :: PairFreeEnergy, DiluteFreeEnergy
+    INTEGER :: ResponseError
+
+    IF(PRESENT(EnergyCompositionDerivative_Option))EnergyCompositionDerivative_Option=0.0_DP
+    IF( PRESENT(Error_Option) ) Error_Option = 0
+    IF( PRESENT(MuDerivatives_Option) ) MuDerivatives_Option = 0.0_DP
 
     temp = LeptonGasState % T
     den  = LeptonGasState % rho
@@ -236,6 +276,13 @@ CONTAINS
       LeptonGasState % e    = HelmTable % lepton_mass / rmu * ergmev * yL
       LeptonGasState % dedT = 0.0_dp
       LeptonGasState % dedr = 0.0_dp
+      IF(PRESENT(EnergyCompositionDerivative_Option))THEN
+        EnergyCompositionDerivative_Option=sign_yL*HelmTable%lepton_mass/rmu*ergmev
+        IF(yL==0.0_DP)THEN
+          EnergyCompositionDerivative_Option=0.0_DP
+          IF(PRESENT(Error_Option))Error_Option=4
+        END IF
+      END IF
 
       LeptonGasState % s    = 0.0_dp
       LeptonGasState % dsdT = 0.0_dp
@@ -246,6 +293,9 @@ CONTAINS
       ELSE
         LeptonGasState % mu = 0.0_dp
       END IF
+      IF( PRESENT(MuDerivatives_Option) .AND. yL == 0.0_DP )THEN
+        IF( PRESENT(Error_Option) ) Error_Option = 4
+      END IF
       RETURN
 
     ENDIF
@@ -253,7 +303,16 @@ CONTAINS
     IF ( (yL*den*HelmTable%DensityScale) > HelmTable % maxdens .OR. &
          temp   > HelmTable % maxtemp ) THEN
 
-      STOP 'LeptonGasEOS: density or temperature is too high for the table'
+      IF( PRESENT(Error_Option) )THEN
+        Error_Option = 1
+        RETURN
+      END IF
+      BLOCK
+        INTEGER :: AbortStatus
+        WRITE(*,'(A)') 'LeptonGasEOS: density or temperature is too high for the table'
+        ! This existing fatal branch must terminate all MPI ranks.
+        CALL MPI_Abort( MPI_COMM_WORLD, 1, AbortStatus )
+      END BLOCK
       RETURN
 
     ENDIF
@@ -270,6 +329,18 @@ CONTAINS
                DilutePotential, Classical_Option=.TRUE. )
       IF( DiluteWeight(1) >= 1.0_DP )THEN
         LeptonGasState = DiluteState
+        IF(PRESENT(EnergyCompositionDerivative_Option))THEN
+          CALL ComputeLeptonEnergyCompositionResponse(temp,den,sign_yL*yL,DilutePotential, &
+            EnergyCompositionDerivative_Option,ResponseError)
+          IF(PRESENT(Error_Option))Error_Option=ResponseError
+          IF(ResponseError/=0)RETURN
+        END IF
+        IF( PRESENT(MuDerivatives_Option) )THEN
+          CALL ComputeLeptonChemicalResponse &
+            (HelmTable,temp,den,sign_yL*yL,DilutePotential,1.0_DP, &
+             DilutePotential%F,DilutePotential%F,MuDerivatives_Option,ResponseError)
+          IF( PRESENT(Error_Option) ) Error_Option = ResponseError
+        END IF
         RETURN
       END IF
     END IF
@@ -290,11 +361,26 @@ CONTAINS
         CALL EvaluatePairSymmetricExtension &
                ( HelmTable, temp, den, sign_yL*yL, LeptonGasState, TableFreeEnergy )
       END IF
+      PairFreeEnergy = TableFreeEnergy%F
+      DiluteFreeEnergy = PairFreeEnergy
+      IF( DiluteWeight(1) > 0.0_DP ) DiluteFreeEnergy = DilutePotential%F
       IF( DiluteWeight(1) > 0.0_DP )THEN
         CALL BlendLeptonFreeEnergy &
                ( den*sign_yL*yL/rmu, DiluteWeight, DilutePotential, TableFreeEnergy )
         CALL SetLeptonStateFromFreeEnergy &
                ( temp, den, sign_yL*yL, TableFreeEnergy, LeptonGasState )
+      END IF
+      IF(PRESENT(EnergyCompositionDerivative_Option))THEN
+        CALL ComputeLeptonEnergyCompositionResponse(temp,den,sign_yL*yL,TableFreeEnergy, &
+          EnergyCompositionDerivative_Option,ResponseError)
+        IF(PRESENT(Error_Option))Error_Option=ResponseError
+        IF(ResponseError/=0)RETURN
+      END IF
+      IF( PRESENT(MuDerivatives_Option) )THEN
+        CALL ComputeLeptonChemicalResponse &
+          (HelmTable,temp,den,sign_yL*yL,TableFreeEnergy,DiluteWeight(1), &
+           PairFreeEnergy,DiluteFreeEnergy,MuDerivatives_Option,ResponseError)
+        IF( PRESENT(Error_Option) ) Error_Option = ResponseError
       END IF
       RETURN
     END IF
@@ -499,7 +585,11 @@ CONTAINS
         LeptonGasState % e < 0.0_dp .OR. &
         LeptonGasState % s < 0.0_dp ) THEN
 
-      WRITE(*,*) 'Something is negative, and it should not be'
+      IF( PRESENT(Error_Option) )THEN
+        Error_Option = 2
+        RETURN
+      END IF
+      WRITE(*,*) 'Something is negative, and it should not be' 
       WRITE(*,*) LeptonGasState % rho, LeptonGasState % T, LeptonGasState % yL
       WRITE(*,*) den, temp, yL
       WRITE(*,*) LeptonGasState % p  , LeptonGasState % e, LeptonGasState % s
@@ -511,7 +601,11 @@ CONTAINS
       WRITE(*,*) HelmState % pele  , HelmState % eele, HelmState % sele
       WRITE(*,*) iat, jat, df_d, -df_t, yL
       WRITE(*,*) HelmTable % nPointsDen, HelmTable % nPointsTemp
-      STOP
+      BLOCK
+        INTEGER :: AbortStatus
+        ! This existing fatal branch must terminate all MPI ranks.
+        CALL MPI_Abort( MPI_COMM_WORLD, 1, AbortStatus )
+      END BLOCK
 
       ! Or if you do not want to STOP perhaps set everything to zero?
       ! But negative pressures is a bad sign
@@ -531,10 +625,133 @@ CONTAINS
 
     ENDIF
 
+    IF(PRESENT(EnergyCompositionDerivative_Option))THEN
+      CALL ComputeLeptonEnergyCompositionResponse(temp,den,sign_yL*yL,TableFreeEnergy, &
+        EnergyCompositionDerivative_Option,ResponseError)
+      IF(PRESENT(Error_Option))Error_Option=ResponseError
+      IF(ResponseError/=0)RETURN
+    END IF
+    IF( PRESENT(MuDerivatives_Option) )THEN
+      ! The table branch has nonzero signed net density; the zero-density
+      ! susceptibility below is handled by the analytic pair branch.
+      CALL ComputeLeptonChemicalResponse &
+        (HelmTable,temp,den,sign_yL*yL,TableFreeEnergy,DiluteWeight(1), &
+         TableFreeEnergy%F,TableFreeEnergy%F,MuDerivatives_Option,ResponseError)
+      IF( PRESENT(Error_Option) ) Error_Option = ResponseError
+    END IF
+
   END SUBROUTINE LeptonGasEOS
 
+  SUBROUTINE ComputeLeptonEnergyCompositionResponse &
+    (Temperature,Density,SignedYL,Potential,EnergyDerivative,Error)
+#if defined(WEAKLIB_OMP_OL)
+    !$OMP DECLARE TARGET
+#elif defined(WEAKLIB_OACC)
+    !$ACC ROUTINE SEQ
+#endif
+    ! epsilon=(F-T F_T)/rho, n=rho*YL/rmu gives
+    ! epsilon_YL=(F_n-T F_Tn)/rmu. Pair symmetry makes it exactly zero
+    ! at n=0. The stored potential carries n*F_Tn; divide only for n/=0.
+    REAL(DP),INTENT(in)::Temperature,Density,SignedYL
+    TYPE(LeptonFreeEnergyType),INTENT(in)::Potential
+    REAL(DP),INTENT(out)::EnergyDerivative
+    INTEGER,INTENT(out)::Error
+    REAL(DP)::NetNumber
+    Error=0;EnergyDerivative=0.0_DP
+    IF(SignedYL==0.0_DP)RETURN
+    NetNumber=(Density/rmu)*SignedYL
+    IF(NetNumber==0.0_DP)THEN
+      Error=4
+      RETURN
+    END IF
+    EnergyDerivative=(Potential%Fn-Temperature*(Potential%nFTn/NetNumber))/rmu
+  END SUBROUTINE ComputeLeptonEnergyCompositionResponse
+
+  SUBROUTINE ComputeLeptonChemicalResponse &
+    (HelmTable,Temperature,Density,SignedYL,Potential,DiluteWeight, &
+     PairFreeEnergy,DiluteFreeEnergy,MuDerivatives,Error)
+#if defined(WEAKLIB_OMP_OL)
+    !$OMP DECLARE TARGET
+#elif defined(WEAKLIB_OACC)
+    !$ACC ROUTINE SEQ
+#endif
+    ! F_n=mu*ergmev. The stored second derivatives are n F_Tn and
+    ! n^2 F_nn. At pair symmetry use the analytic susceptibility, rather
+    ! than divide their identically zero scaled representations by n.
+    TYPE(HelmTableType), INTENT(IN) :: HelmTable
+    TYPE(LeptonFreeEnergyType), INTENT(IN) :: Potential
+    REAL(DP), INTENT(IN) :: Temperature,Density,SignedYL,DiluteWeight,PairFreeEnergy,DiluteFreeEnergy
+    REAL(DP), INTENT(OUT) :: MuDerivatives(2)
+    INTEGER, INTENT(OUT) :: Error
+    REAL(DP) :: nNet,NumberScale,Theta,A0,LogA,LA1,LA2,LogZ2,LZ1,LZ2
+    REAL(DP) :: PairSusceptibility,DiluteSusceptibility,LogResponse,LogCorrection
+    REAL(DP) :: a,wa,wa1,wa2,wb,wb1,wb2,WeightNN
+    INTEGER :: iT
+
+    Error = 0
+    MuDerivatives = 0.0_DP
+    NumberScale = Density/rmu
+    nNet = NumberScale*SignedYL
+    IF( SignedYL /= 0.0_DP )THEN
+      IF( nNet == 0.0_DP .OR. Potential%nnFnn == 0.0_DP )THEN
+        Error = 4
+        RETURN
+      END IF
+      MuDerivatives(1) = (Potential%nFTn/nNet)/ergmev
+      ! Divide in this order: F_nn itself need not be representable,
+      ! whereas (n^2 F_nn / n) / Y normally is.
+      LogResponse = LOG(ABS(Potential%nnFnn))-LOG(ABS(nNet))-LOG(ABS(SignedYL))-LOG(ergmev)
+      IF( LogResponse > LOG(HUGE(1.0_DP)) )THEN
+        Error = 4
+        RETURN
+      END IF
+      MuDerivatives(2) = (Potential%nnFnn/nNet)/SignedYL/ergmev
+      RETURN
+    END IF
+
+    Theta = HelmTable%ThermalConstant*Temperature
+    PairSusceptibility = 0.0_DP
+    IF( DiluteWeight < 1.0_DP )THEN
+      CALL InterpolatePairScale &
+        (HelmTable%PairTemperature,HelmTable%lepton_mass,HelmTable%ThermalConstant,HelmTable%PairLogA0, &
+         HelmTable%PairDLogA0dT,HelmTable%PairD2LogA0dT2,Temperature,iT,A0,LogA,LA1,LA2)
+      LogResponse = LOG(Theta)+LOG(NumberScale)-LogA
+      IF( LogResponse > LOG(HUGE(1.0_DP)) )THEN
+        Error = 4
+        RETURN
+      END IF
+      PairSusceptibility = EXP(LogResponse)
+    END IF
+    DiluteSusceptibility = 0.0_DP
+    WeightNN = 0.0_DP
+    IF( DiluteWeight > 0.0_DP )THEN
+      CALL ComputeClassicalPairScales &
+        (Temperature,HelmTable%lepton_mass,HelmTable%ThermalConstant,HelmTable%HbarC,LogA,LA1,LA2)
+      LogResponse = LOG(Theta)+LOG(NumberScale)-LogA
+      CALL ComputeClassicalPairScales &
+        (0.5_DP*Temperature,HelmTable%lepton_mass,HelmTable%ThermalConstant,HelmTable%HbarC,LogZ2,LZ1,LZ2)
+      LogCorrection = LOG(Theta/2.0_DP)+LogZ2+LOG(4.0_DP)+LOG(NumberScale)-2.0_DP*LogA
+      IF( MAX(LogResponse,LogCorrection) > LOG(HUGE(1.0_DP))-LOG(2.0_DP) )THEN
+        Error = 4
+        RETURN
+      END IF
+      DiluteSusceptibility = EXP(LogResponse)+EXP(LogCorrection)
+      IF( DiluteWeight < 1.0_DP )THEN
+        ! At n=0: w_n=0, w_nn=-wa*wb1/A_classical^2.
+        ! The weight's Hessian multiplies the unblended free-energy difference.
+        a = HelmTable%lepton_mass/Theta
+        CALL SmoothTransition(a-12.0_DP,4.0_DP,wa,wa1,wa2)
+        CALL SmoothTransition(a-13.0_DP,4.0_DP,wb,wb1,wb2)
+        WeightNN = -wa*wb1*EXP(-2.0_DP*LogA)
+      END IF
+    END IF
+    MuDerivatives(2) = (1.0_DP-DiluteWeight)*PairSusceptibility+DiluteWeight*DiluteSusceptibility &
+      + (NumberScale/ergmev)*WeightNN*(DiluteFreeEnergy-PairFreeEnergy)
+  END SUBROUTINE ComputeLeptonChemicalResponse
+
+
   SUBROUTINE ComputePairDegeneracy &
-    ( HelmTable, Temperature, Density, SignedYL, Eta )
+    ( HelmTable, Temperature, Density, SignedYL, Eta, PairFraction_Option )
 #if defined(WEAKLIB_OMP_OL)
     !$OMP DECLARE TARGET
 #elif defined(WEAKLIB_OACC)
@@ -544,6 +761,15 @@ CONTAINS
     TYPE(HelmTableType), INTENT(IN) :: HelmTable
     REAL(DP), INTENT(IN)  :: Temperature, Density, SignedYL
     REAL(DP), INTENT(OUT) :: Eta
+    ! PairFraction_Option is the pair-symmetric classical number scale per
+    ! baryon, rmu*A0/Density, at the same Temperature [K], Density [g/cm^3]
+    ! and immutable HelmTable as Eta. It reuses the existing interpolation;
+    ! it is a value, not an EOS directional derivative or a new inversion.
+    ! The caller must convert WeakLib's thermal convention if interpreting
+    ! it as the zero limit of SignedYL/tanh(mu/(k_B*Temperature)).
+    ! Return zero if A0 underflows. Inputs/outputs must not alias; callers
+    ! own positive Temperature/Density and the initialized table domain.
+    REAL(DP), INTENT(OUT), OPTIONAL :: PairFraction_Option
 
     INTEGER :: jT
     REAL(DP) :: A0, dLogA0dT, d2LogA0dT2, LogA0, nNet
@@ -555,6 +781,7 @@ CONTAINS
 
     nNet = Density * SignedYL / rmu
     Eta = PairDegeneracyFromScale(nNet,A0,LogA0)
+    IF( PRESENT(PairFraction_Option) ) PairFraction_Option = rmu*A0/Density
 
   END SUBROUTINE ComputePairDegeneracy
 
@@ -590,7 +817,7 @@ CONTAINS
     REAL(DP), INTENT(OUT) :: SignedYL, dYLdEta
 
     INTEGER :: jT
-    REAL(DP) :: A0, dLogA0dT, d2LogA0dT2, LogA0, Scale
+    REAL(DP) :: A0, dLogA0dT, d2LogA0dT2, LogA0, MagnitudeScale
     REAL(DP) :: Series(3,nPairDensityTerms), value, slope
     INTEGER :: j
 
@@ -605,7 +832,7 @@ CONTAINS
       RETURN
     END IF
 
-    Scale = rmu * A0 / Density
+    MagnitudeScale = rmu * A0 / Density
     IF( ABS(Eta) <= 1.0_DP )THEN
       CALL InterpolatePairDensitySeries(HelmTable,Temperature,Series)
       value = Series(1,nPairDensityTerms)
@@ -614,11 +841,11 @@ CONTAINS
         value = value*Eta*Eta+Series(1,j)
         slope = slope*Eta*Eta+REAL(2*j-1,DP)*Series(1,j)
       END DO
-      SignedYL = Scale*value*Eta
-      dYLdEta = Scale*slope
+      SignedYL = MagnitudeScale*value*Eta
+      dYLdEta = MagnitudeScale*slope
     ELSE
-      SignedYL = Scale*SINH(Eta)
-      dYLdEta = Scale*COSH(Eta)
+      SignedYL = MagnitudeScale*SINH(Eta)
+      dYLdEta = MagnitudeScale*COSH(Eta)
     END IF
 
   END SUBROUTINE ComputePairLeptonFraction
@@ -1128,7 +1355,7 @@ CONTAINS
 
   SUBROUTINE InterpolatePairScale &
     (TemperatureGrid,LeptonMass,ThermalConstant,LogScale,dLogScaledT,d2LogScaledT2,Temperature,jT_Option, &
-     Scale,LogScaleValue,dLogdT,d2LogdT2)
+     MagnitudeScale,LogScaleValue,dLogdT,d2LogdT2)
 #if defined(WEAKLIB_OMP_OL)
     !$OMP DECLARE TARGET
 #elif defined(WEAKLIB_OACC)
@@ -1137,7 +1364,7 @@ CONTAINS
     REAL(DP), INTENT(IN) :: TemperatureGrid(:),LogScale(:),dLogScaledT(:),d2LogScaledT2(:)
     REAL(DP), INTENT(IN) :: Temperature, LeptonMass, ThermalConstant
     INTEGER, INTENT(OUT) :: jT_Option
-    REAL(DP), INTENT(OUT) :: Scale,LogScaleValue,dLogdT,d2LogdT2
+    REAL(DP), INTENT(OUT) :: MagnitudeScale,LogScaleValue,dLogdT,d2LogdT2
     INTEGER :: jT,nT
     REAL(DP) :: dT,x,y,f0,f1,m0,m1,q0,q1,value,a,a0,a1,hx,hxx
     nT=SIZE(TemperatureGrid)
@@ -1170,7 +1397,7 @@ CONTAINS
     dLogdT=(hx+a)/Temperature
     d2LogdT2=(hxx-hx-2.0_DP*a)/(Temperature*Temperature)
     LogScaleValue=value-a
-    Scale=EXP(LogScaleValue)
+    MagnitudeScale=EXP(LogScaleValue)
     jT_Option=jT
   END SUBROUTINE InterpolatePairScale
 

@@ -25,7 +25,7 @@ CONTAINS
   ! This one also calculates derivatives, but maybe you can provide derivatives ?
   SUBROUTINE CalculateSoundSpeed( D, T, Ye, Ym, D_T, T_T, Yp_T, &
     P_T, OS_P, E_T, OS_E, S_T, OS_S, &
-    HelmTableElectrons, HelmTableMuons, Gamma, Cs, SeparateContributions)
+    HelmTableElectrons, HelmTableMuons, AdiabaticIndex, Cs, SeparateContributions)
 #if defined(WEAKLIB_OMP_OL)
     !$OMP DECLARE TARGET
 #elif defined(WEAKLIB_OACC)
@@ -42,7 +42,7 @@ CONTAINS
     TYPE(HelmTableType), INTENT(IN) :: HelmTableElectrons
     TYPE(HelmTableType), INTENT(IN) :: HelmTableMuons
 
-    REAL(DP), INTENT(OUT)    :: Gamma, Cs
+    REAL(DP), INTENT(OUT)    :: AdiabaticIndex, Cs
 
     REAL(DP) :: Pbary, Ebary, Sbary
     REAL(DP) :: Pele , Eele , Sele
@@ -172,7 +172,7 @@ CONTAINS
       ! D and T in front take care of the derivative
       ! wr2 logrho and logT. The rho multiplying the denominator in the second
       ! one makes sure that you have erg/cm^3 instead of erg/g
-      Gamma = (D*(dPbarydD + dPeledD + dPmudD + dPraddD) + &
+      AdiabaticIndex = (D*(dPbarydD + dPeledD + dPmudD + dPraddD) + &
             T*(dPbarydT + dPeledT + dPmudT + dPraddT)**2.0_DP / &
             (D*(dEbarydT + dEeledT + dEmudT + dEraddT)) ) / &
             (Pbary + Pele + Pmu + Prad)
@@ -187,14 +187,14 @@ CONTAINS
       ! relativistic definition with enthalpy
       h = (1.0_dp + (Ebary + Eele + Emu + Erad)/cvel**2 + (Pbary + Pele + Pmu + Prad)/D/cvel**2)
 
-      Cs = SQRT(Gamma * (Pbary + Pele + Pmu + Prad) / (D*h))
-      Cs = SQRT(Gamma * (Pbary + Pele + Pmu + Erad) / (D))
+      Cs = SQRT(AdiabaticIndex * (Pbary + Pele + Pmu + Prad) / (D*h))
+      Cs = SQRT(AdiabaticIndex * (Pbary + Pele + Pmu + Erad) / (D))
 
     ELSE
 
       CALL ComputeTotalEPS_CS &
              ( D, T, Ye, Ym, D_T, T_T, Yp_T, E_T, P_T, S_T, OS_E, OS_P, OS_S, &
-               HelmTableElectrons, HelmTableMuons, Etot, Ptot, Stot, Gamma, Cs )
+               HelmTableElectrons, HelmTableMuons, Etot, Ptot, Stot, AdiabaticIndex, Cs )
 
     ENDIF
 
@@ -203,7 +203,7 @@ CONTAINS
 ! Bonus subroutines, currently unused
   ! This is taken from the stellarcollapse.org routines (Christian Ott's code)
   subroutine derivatives_production(igamma, nrho, ntemp, nye, logrho, logtemp, ye, &
-    eos_table, energy_shift, cs2, gamma)
+    eos_table, energy_shift, cs2, AdiabaticIndex)
 
     integer, intent(in) :: igamma
     integer, intent(in) :: nrho, ntemp, nye
@@ -211,7 +211,7 @@ CONTAINS
     real(dp), intent(in) :: energy_shift
     real(dp), intent(in) :: logrho(nrho), logtemp(ntemp), ye(nye)
     real(dp), intent(out) :: cs2(nrho, ntemp, nye)
-    real(dp), intent(out) :: gamma(nrho, ntemp, nye)
+    real(dp), intent(out) :: AdiabaticIndex(nrho, ntemp, nye)
 
     integer i,j,k
     real(dp) :: dx,x1,x2,f1,f2,z,zz,h,cp,cv,beta_v,gamma_ad,kappa_t
@@ -414,7 +414,7 @@ CONTAINS
 
     !###########################################################################
     cs2 = 0.0d0
-    gamma = 0.0d0
+    AdiabaticIndex = 0.0d0
 
     do k=1,nye
       do j=1,ntemp
@@ -423,25 +423,25 @@ CONTAINS
           zz = 10.0d0**logtemp(j)/10.0d0**eos_table(i,j,k,ipress)
 
           if(igamma .eq. 1) then
-            gamma(i,j,k) = z * dpdrhoT(i,j,k) &
+            AdiabaticIndex(i,j,k) = z * dpdrhoT(i,j,k) &
             - dsdlnrho(i,j,k) * zz * dpdT(i,j,k) / dsdlnT(i,j,k)
           endif
 
           if(igamma .eq. 2) then
-            gamma(i,j,k) =  dpdrho(i,j,k) + 10.0d0**eos_table(i,j,k,ipress) / &
+            AdiabaticIndex(i,j,k) =  dpdrho(i,j,k) + 10.0d0**eos_table(i,j,k,ipress) / &
             (10.0d0**logrho(i))**2 * dpde(i,j,k)
-            gamma(i,j,k) = z * gamma(i,j,k)
+            AdiabaticIndex(i,j,k) = z * AdiabaticIndex(i,j,k)
           endif
 
           if(igamma .eq. 3) then
-            gamma(i,j,k) = 10.0d0**logrho(i)/10.0d0**eos_table(i,j,k,ipress) &
+            AdiabaticIndex(i,j,k) = 10.0d0**logrho(i)/10.0d0**eos_table(i,j,k,ipress) &
             * dpdrhoT(i,j,k) &
             + 10.0d0**logtemp(j)*dpdT(i,j,k)**2 / &
             (10.0d0**eos_table(i,j,k,ipress)*10.0d0**logrho(i) * dedT(i,j,k))
           endif
 
-          cs2(i,j,k) = gamma(i,j,k) / z
-          cs2(i,j,k) = gamma(i,j,k) * 10.0d0**eos_table(i,j,k,ipress) / &
+          cs2(i,j,k) = AdiabaticIndex(i,j,k) / z
+          cs2(i,j,k) = AdiabaticIndex(i,j,k) * 10.0d0**eos_table(i,j,k,ipress) / &
           (10.0d0**eos_table(i,j,k,ipress) + (10.0d0**eos_table(i,j,k,ienergy) - energy_shift - &
           0.511d0 / rmu * ergmev * ye(k) + cvel**2) * 10.0d0**logrho(i) ) * cvel**2
 
@@ -457,7 +457,7 @@ CONTAINS
             gamma_ad = cp/cv
 
             cs2(i,j,k) = gamma_ad / (h * (cm3fm3/ergmev) * kappa_t )
-            gamma(i,j,k) = gamma_ad / 10.0d0**eos_table(i,j,k,ipress)*ergmev/cm3fm3 / kappa_t
+            AdiabaticIndex(i,j,k) = gamma_ad / 10.0d0**eos_table(i,j,k,ipress)*ergmev/cm3fm3 / kappa_t
             cs2 = cs2 * cvel**2
 
           endif

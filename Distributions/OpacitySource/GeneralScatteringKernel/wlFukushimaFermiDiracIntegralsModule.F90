@@ -2,12 +2,74 @@ MODULE wlFukushimaFermiDiracIntegralsModule
 
   USE wlKindModule, ONLY: DP
 
+
   IMPLICIT NONE
   PRIVATE
 
   PUBLIC :: F0z_Fukushima, F1z_Fukushima, F2z_Fukushima
 
+  REAL(DP), PARAMETER :: F0LowNumerator(5) = [ &
+    22696.212613236665_DP, 5222.066792356513_DP, 357.62332642535455_DP, &
+    6.916779287994814_DP, 0.002000960648278158_DP]
+  REAL(DP), PARAMETER :: F0MiddleNumerator(9) = [ &
+    159.601717762461_DP, 23.71939423382787_DP, 0.37778326873061435_DP, &
+    10.518167770957751_DP, 3.781813261422716_DP, -0.4419986766149336_DP, &
+    -0.45007295911392825_DP, -0.07347987770567235_DP, 0.0009154545700098942_DP]
+  REAL(DP), PARAMETER :: F0LowDenominator(5) = [ &
+    45392.42522647333_DP, 14539.59806792738_DP, 1611.3647669310967_DP, &
+    71.0721785627268_DP, 1.0_DP]
+  REAL(DP), PARAMETER :: F0MiddleDenominator(8) = [ &
+    284.2603212774597_DP, 315.2592651624449_DP, 310.2713981221035_DP, &
+    206.21640678892183_DP, 96.77898293084927_DP, 35.45659148908117_DP, &
+    8.176231544273897_DP, 1.0_DP]
+  REAL(DP), PARAMETER :: F1LowNumerator(5) = [ &
+    22189.107080794507_DP, 4915.927009087468_DP, 322.90138616888134_DP, &
+    5.989744296580454_DP, 0.003976411737743751_DP]
+  REAL(DP), PARAMETER :: F1MiddleNumerator(9) = [ &
+    145.4881671823301_DP, 251.39282447157692_DP, 56.653714191278304_DP, &
+    17.99189853635097_DP, 20.13691155580998_DP, 7.096593902285561_DP, &
+    0.19970118019791264_DP, -0.40317313292588625_DP, -0.07929667014982227_DP]
+  REAL(DP), PARAMETER :: F1LowDenominator(5) = [ &
+    88756.42832317803_DP, 25002.319754655382_DP, 2389.0627723730663_DP, &
+    88.37621455369276_DP, 1.0_DP]
+  REAL(DP), PARAMETER :: F1MiddleDenominator(9) = [ &
+    606.075770771604_DP, 374.1806357435014_DP, 252.1367051536344_DP, &
+    27.2746245830016_DP, -61.57766112137513_DP, -53.72117554363975_DP, &
+    -25.67845487869295_DP, -7.199581952015472_DP, -1.0_DP]
+  REAL(DP), PARAMETER :: F2LowNumerator(4) = [ &
+    1914.0674818493574_DP, 273.0857567009814_DP, 8.58616102178501_DP, &
+    0.01618902437637414_DP]
+  REAL(DP), PARAMETER :: F2MiddleNumerator(9) = [ &
+    2711.4967825912886_DP, 1299.8546091488415_DP, 222.60613419789505_DP, &
+    172.88185521558293_DP, 112.95103804068205_DP, 24.037648212889863_DP, &
+    -2.683935493338787_DP, -2.1407742141171995_DP, -0.32618829977139724_DP]
+  REAL(DP), PARAMETER :: F2LowDenominator(4) = [ &
+    7656.269927397446_DP, 1399.3544221090663_DP, 72.9291529154754_DP, &
+    1.0_DP]
+  REAL(DP), PARAMETER :: F2MiddleDenominator(9) = [ &
+    2517.172665991705_DP, 3038.7689794575776_DP, 2541.782351237263_DP, &
+    1428.0589853413435_DP, 531.6237803599613_DP, 122.54595216479181_DP, &
+    8.39576865511505_DP, -3.914270209691908_DP, -1.0_DP]
+
 CONTAINS
+
+
+  PURE FUNCTION HornerPolynomial( Argument, Coefficients ) RESULT( Value )
+#if defined(WEAKLIB_OMP_OL)
+    !$OMP DECLARE TARGET
+#elif defined(WEAKLIB_OACC)
+    !$ACC ROUTINE SEQ
+#endif
+    REAL(DP), INTENT(in) :: Argument, Coefficients(:)
+    REAL(DP) :: Value
+    INTEGER :: iCoefficient
+    Value = Coefficients(SIZE(Coefficients))
+    DO iCoefficient = SIZE(Coefficients)-1, 1, -1
+      Value = Coefficients(iCoefficient)+Argument*Value
+    END DO
+  END FUNCTION HornerPolynomial
+
+
 
   PURE ELEMENTAL FUNCTION F0z_Fukushima(y) RESULT(fd)
     USE wlKindModule, ONLY: DP
@@ -44,18 +106,10 @@ CONTAINS
       t  = ex * EXP_TWO
 
       ! Evaluate numerator polynomial using Horner's method
-      num = 22696.2126132366633_DP          &
-          + t * (5222.0667923565138_DP      &
-          + t * (357.623326425354522_DP     &
-          + t * (6.9167792879948140_DP      &
-          + t * 0.00200096064827815813_DP)))
+      num = HornerPolynomial(t,F0LowNumerator)
 
       ! Evaluate denominator polynomial using Horner's method
-      den = 45392.4252264733267_DP          &
-          + t * (14539.5980679273792_DP     &
-          + t * (1611.36476693109675_DP     &
-          + t * (71.072178562726798_DP      &
-          + t)))
+      den = HornerPolynomial(t,F0LowDenominator)
 
       fd = ex * (1.0_DP - ex * (num / den))
 
@@ -67,25 +121,10 @@ CONTAINS
       t = 1.0_DP - s
 
       ! Evaluate numerator polynomial
-      num = 159.601717762460980_DP          &
-          + t * (23.7193942338278703_DP     &
-          + t * (0.377783268730614356_DP    &
-          + t * (10.5181677709577503_DP     &
-          + t * (3.78181326142271599_DP     &
-          + t * (-0.441998676614933572_DP   &
-          + t * (-0.450072959113928254_DP   &
-          + t * (-0.0734798777056723512_DP  &
-          + t * 0.000915454570009894267_DP)))))))
+      num = HornerPolynomial(t,F0MiddleNumerator)
 
       ! Evaluate denominator polynomial
-      den = 284.26032127745967_DP           &
-          + s * (315.2592651624449_DP       &
-          + s * (310.2713981221035_DP       &
-          + s * (206.21640678892182_DP      &
-          + s * (96.77898293084927_DP       &
-          + s * (35.456591489081173_DP      &
-          + s * (8.1762315442738975_DP      &
-          + s))))))
+      den = HornerPolynomial(s,F0MiddleDenominator)
 
       fd = num / den
     END IF
@@ -136,18 +175,10 @@ CONTAINS
       t  = ex * EXP_TWO
 
       ! Evaluate numerator polynomial using Horner's method
-      num = 22189.1070807945062_DP          &
-          + t * (4915.92700908746777_DP     &
-          + t * (322.901386168881348_DP     &
-          + t * (5.9897442965804548_DP      &
-          + t * 0.00397641173774375092_DP)))
+      num = HornerPolynomial(t,F1LowNumerator)
 
       ! Evaluate denominator polynomial using Horner's method
-      den = 88756.428323178025_DP           &
-          + t * (25002.3197546553836_DP     &
-          + t * (2389.06277237306633_DP     &
-          + t * (88.376214553692756_DP      &
-          + t)))
+      den = HornerPolynomial(t,F1LowDenominator)
 
       fd = ex * (1.0_DP - ex * (num / den))
 
@@ -159,26 +190,10 @@ CONTAINS
       t = 1.0_DP - s
 
       ! Evaluate numerator polynomial
-      num = 145.488167182330098_DP          &
-          + t * (251.392824471576922_DP     &
-          + t * (56.6537141912783024_DP     &
-          + t * (17.9918985363509694_DP     &
-          + t * (20.1369115558099802_DP     &
-          + t * (7.09659390228556164_DP     &
-          + t * (0.199701180197912643_DP    &
-          + t * (-0.403173132925886253_DP   &
-          - t * 0.0792966701498222697_DP)))))))
+      num = HornerPolynomial(t,F1MiddleNumerator)
 
       ! Evaluate denominator polynomial
-      den = 606.0757707716040_DP            &
-          + s * (374.1806357435014_DP       &
-          + s * (252.1367051536344_DP       &
-          + s * (27.2746245830016_DP        &
-          + s * (-61.57766112137513_DP      &
-          + s * (-53.72117554363975_DP      &
-          + s * (-25.678454878692950_DP     &
-          + s * (-7.1995819520154718_DP     &
-          - s)))))))
+      den = HornerPolynomial(s,F1MiddleDenominator)
 
       fd = num / den
     END IF
@@ -229,16 +244,10 @@ CONTAINS
       t  = ex * EXP_TWO
 
       ! Evaluate numerator polynomial using Horner's method
-      num = 1914.06748184935743_DP          &
-          + t * (273.085756700981399_DP     &
-          + t * (8.5861610217850095_DP      &
-          + t * 0.0161890243763741414_DP))
+      num = HornerPolynomial(t,F2LowNumerator)
 
       ! Evaluate denominator polynomial using Horner's method
-      den = 7656.2699273974454_DP           &
-          + t * (1399.35442210906621_DP     &
-          + t * (72.929152915475392_DP      &
-          + t))
+      den = HornerPolynomial(t,F2LowDenominator)
 
       fd = ex * (2.0_DP - ex * (num / den))
 
@@ -250,26 +259,10 @@ CONTAINS
       t = 1.0_DP - s
 
       ! Evaluate numerator polynomial
-      num = 2711.49678259128843_DP          &
-          + t * (1299.85460914884154_DP     &
-          + t * (222.606134197895041_DP     &
-          + t * (172.881855215582924_DP     &
-          + t * (112.951038040682055_DP     &
-          + t * (24.0376482128898634_DP     &
-          + t * (-2.68393549333878715_DP    &
-          + t * (-2.14077421411719935_DP    &
-          - t * 0.326188299771397236_DP)))))))
+      num = HornerPolynomial(t,F2MiddleNumerator)
 
       ! Evaluate denominator polynomial
-      den = 2517.1726659917047_DP           &
-          + s * (3038.7689794575778_DP       &
-          + s * (2541.7823512372631_DP       &
-          + s * (1428.0589853413436_DP       &
-          + s * (531.62378035996132_DP       &
-          + s * (122.54595216479181_DP       &
-          + s * (8.395768655115050_DP        &
-          + s * (-3.9142702096919080_DP      &
-          - s)))))))
+      den = HornerPolynomial(s,F2MiddleDenominator)
 
       fd = num / den
     END IF

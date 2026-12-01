@@ -1,5 +1,7 @@
 MODULE wlGeneralLeptonScatteringModuleThornadoInterface
 
+
+  USE MPI, ONLY: MPI_Abort, MPI_COMM_WORLD
   USE wlKindModule,         ONLY: dp
   USE wlEosConstantsModule, ONLY: &
     pi, Gw_MeV, hbarc, sin2W, me, mmu, cvel
@@ -9,6 +11,8 @@ MODULE wlGeneralLeptonScatteringModuleThornadoInterface
     A1_f, B1_f, C1_f, C3_f,       &
     gauleg, LegendrePolynomial,   &
     gaulag, CalculateCollinearH0
+
+
 
   IMPLICIT NONE
   PRIVATE
@@ -21,7 +25,7 @@ MODULE wlGeneralLeptonScatteringModuleThornadoInterface
   REAL(DP), PARAMETER         :: MuonMass            = mmu
   REAL(DP), PARAMETER         :: E2_max_Default      = 100.0d0
   INTEGER , PARAMETER         :: nE2_Default         = 32
-  INTEGER                     :: nE2_Lepton
+  INTEGER, PUBLIC, PROTECTED  :: nE2_Lepton=0
 
   REAL(DP), ALLOCATABLE    :: LambdaScatteringArray(:)
   REAL(DP), ALLOCATABLE    :: A_Scat(:, :, :, :)
@@ -35,7 +39,7 @@ MODULE wlGeneralLeptonScatteringModuleThornadoInterface
   ! IMD threshold (Guo Eq. 16): kernel vanishes for k < k0
   REAL(DP), PARAMETER      :: k0_IMD = (MuonMass + ElectronMass) / (MuonMass - ElectronMass)
 
-  INTEGER                  :: nThetaScattering
+  INTEGER, PUBLIC, PROTECTED :: nThetaScattering=0
   REAL(DP), ALLOCATABLE    :: xa_cos_theta(:), wa_cos_theta(:)
   REAL(DP), ALLOCATABLE    :: xa_GLeg_ref(:), wa_GLeg_ref(:)
   REAL(DP), ALLOCATABLE    :: xa_GLag(:), wa_GLag(:)
@@ -330,6 +334,7 @@ CONTAINS
     END IF
 #endif
 
+
   END SUBROUTINE InitGeneralScatteringKernels
 
   SUBROUTINE FinalizeGeneralScatteringKernels()
@@ -449,7 +454,11 @@ CONTAINS
 
     CASE DEFAULT
       WRITE(*,*) 'Error: Unrecognized ProcessIndex: ', ProcessIndex
-      STOP
+      BLOCK
+        INTEGER :: AbortStatus
+        ! This existing fatal branch must terminate all MPI ranks.
+        CALL MPI_Abort( MPI_COMM_WORLD, 1, AbortStatus )
+      END BLOCK
     END SELECT
 
   END SUBROUTINE SelectiDistinctFromProcessIndex
@@ -463,7 +472,7 @@ CONTAINS
 
     INTEGER , INTENT(IN)  :: iE1, iE3
     REAL(DP), INTENT(IN)  :: E1, E3, T, Mu_e, Mu_mu
-    REAL(DP), INTENT(OUT) :: Phout(iProcessMax - iProcessMin + 1,nL)
+    REAL(DP), INTENT(OUT) :: Phout(iProcessMax - iProcessMin + 1, nL)
     INTEGER , INTENT(IN)  :: nL
     LOGICAL, INTENT(IN), OPTIONAL :: ProcessMask_Option(iProcessMax-iProcessMin+1)
 
@@ -554,6 +563,8 @@ CONTAINS
     END IF
 
   END SUBROUTINE CalculateAllPhout
+
+
 
   SUBROUTINE CalculateAllRout( E1, E3, costh, T, Mu_e, Mu_mu, iE1, iE3, iTh, Rout )
 

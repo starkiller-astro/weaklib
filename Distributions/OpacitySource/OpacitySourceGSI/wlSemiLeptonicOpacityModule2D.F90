@@ -21,6 +21,7 @@ MODULE wlSemiLeptonicOpacityModule2D
     Range_pn, Range_pn_D, Ebounds, Ebounds_D, FD, FDPair, gauleg, &
     nQuadMax, opacity_unit_factor
 
+
   IMPLICIT NONE
   PRIVATE
 
@@ -28,8 +29,61 @@ MODULE wlSemiLeptonicOpacityModule2D
   PUBLIC :: AmpCoeffsType, Calc_AmpCoeffs, Calc_Ampsq
   PUBLIC :: Range_pn, Range_pn_D, Ebounds, Ebounds_D, FD, FDPair, gauleg
   PUBLIC :: opacity_unit_factor
+  PUBLIC :: OpacityCC2D
 
 CONTAINS
+
+  SUBROUTINE OpacityCC2D &
+    ( IncludeCorrections, ReactionIndex, Enu, T, MuL, MuN, MuP, &
+      MassL, MassN, MassP, UN, UP, nE, Nodes, Weights, Opacity, Error )
+
+    ! Evaluate the existing method-2 absorption integrals with the caller's
+    ! three correction flags and precomputed Gauss nodes. This interface
+    ! preserves non-prefix correction selections, unlike WhichCorrection.
+    ! All scalar physical inputs are MeV; Nodes and Weights are the nE-point
+    ! Gauss rule on [0,1]. Opacity is cm^-1, before neutrino detailed balance.
+    ! IncludeCorrections selects weak magnetism, pseudoscalar and form-factor
+    ! terms in the order defined by Calc_AmpCoeffs and Calc_Ampsq.
+    ! ReactionIndex 1: nu+n -> l-+p; 2: nubar+p -> l++n;
+    ! 3: nubar+p+l- -> n. Reaction 4 is a separate spectral emissivity API.
+    ! Error=1 reports invalid input; Error=0 reports an evaluated quadrature.
+    ! This values-only procedure has no derivative or uncertainty workspace.
+    ! Arrays do not alias outputs. Thornado's muon EmAb owner is the caller.
+    INTEGER, INTENT(in) :: IncludeCorrections(3), ReactionIndex, nE
+    REAL(DP), INTENT(in) :: Enu, T, MuL, MuN, MuP
+    REAL(DP), INTENT(in) :: MassL, MassN, MassP, UN, UP
+    REAL(DP), INTENT(in) :: Nodes(nE), Weights(nE)
+    REAL(DP), INTENT(out) :: Opacity
+    INTEGER, INTENT(out) :: Error
+
+    Opacity = 0.0_DP
+    Error = 1
+    IF( nE < 1 .OR. nE > nQuadMax .OR. Enu <= 0.0_DP .OR. T <= 0.0_DP ) RETURN
+    IF( MIN(MassN,MassP) <= 0.0_DP .OR. MassL < 0.0_DP ) RETURN
+    IF( ANY(IncludeCorrections < 0) .OR. ANY(IncludeCorrections > 1) ) RETURN
+    IF( ReactionIndex < 1 .OR. ReactionIndex > 3 ) RETURN
+    IF( ANY(Nodes < 0.0_DP) .OR. ANY(Nodes > 1.0_DP) .OR. ANY(Weights < 0.0_DP) ) RETURN
+
+    SELECT CASE( ReactionIndex )
+    CASE( 1 )
+      CALL Integral_2D &
+        ( Enu, T, MassN, MassL, MassP, UN, UP, MuN, MuL, MuP, &
+          1.0_DP, 1, IncludeCorrections, nE, Nodes, Weights, Opacity )
+    CASE( 2 )
+      CALL Integral_2D &
+        ( Enu, T, MassP, MassL, MassN, UP, UN, MuP, -MuL, MuN, &
+          -1.0_DP, 2, IncludeCorrections, nE, Nodes, Weights, Opacity )
+    CASE( 3 )
+      CALL Integral_2D_D &
+        ( Enu, T, MassP, MassL, MassN, UP, UN, MuP, MuL, MuN, &
+          -1.0_DP, 3, IncludeCorrections, nE, Nodes, Weights, Opacity )
+    END SELECT
+    Error = 0
+
+  END SUBROUTINE OpacityCC2D
+
+
+
 
 SUBROUTINE Opacity_CC_2D(WhichCorrection, ReactionIndex, Enu, OpaA, xT, xMul, xMun, xMup, &
      xml, xmn, xmp, xUn, xUp, nE)

@@ -7,6 +7,7 @@ MODULE wlEOSComponentsThermodynamicsModule
     GetIndexAndDelta_Log, GetIndexAndDelta_Lin, &
     LinearInterp3D_3DArray_Point, LinearInterpDeriv_Array_Point
 
+
   IMPLICIT NONE
   PRIVATE
 
@@ -25,7 +26,10 @@ MODULE wlEOSComponentsThermodynamicsModule
     REAL(dp) :: LeptonEPS(2,2,2,3)
   END TYPE CombinedEOSPlaneCacheType
 
+
 CONTAINS
+
+
 
   SUBROUTINE EvaluatePhotonLeptonEOSPlane &
     ( DensityNodes, Temperature, YeNodes, YmNodes, &
@@ -108,7 +112,7 @@ CONTAINS
 
     REAL(dp) :: Yp, YeNodes(2), YmNodes(2), dD, dT, dYp, aD, aT, aYp
     REAL(dp) :: LeptonEPS(2,2,2,3), LogEPS(2,2,2,3)
-    REAL(dp) :: dPdD, dPdT, dEdD, dEdT, Gamma
+    REAL(dp) :: dPdD, dPdT, dEdD, dEdT, AdiabaticIndex
     INTEGER :: iD, iT, iYp, iPlane
     LOGICAL :: ReusePlanes, NeedDerivatives
 
@@ -165,9 +169,9 @@ CONTAINS
       IF( PRESENT(dEdD_Option) ) dEdD_Option = dEdD
       IF( PRESENT(dEdT_Option) ) dEdT_Option = dEdT
       IF( PRESENT(Gamma_Option) .OR. PRESENT(Cs_Option) )THEN
-        Gamma = (D*dPdD+T*dPdT**2.0_dp/(D*dEdT))/P
-        IF( PRESENT(Gamma_Option) ) Gamma_Option = Gamma
-        IF( PRESENT(Cs_Option) ) Cs_Option = SQRT(Gamma*P/D)
+        AdiabaticIndex = (D*dPdD+T*dPdT**2.0_dp/(D*dEdT))/P
+        IF( PRESENT(Gamma_Option) ) Gamma_Option = AdiabaticIndex
+        IF( PRESENT(Cs_Option) ) Cs_Option = SQRT(AdiabaticIndex*P/D)
       END IF
     ELSE
       CALL LinearInterp3D_3DArray_Point &

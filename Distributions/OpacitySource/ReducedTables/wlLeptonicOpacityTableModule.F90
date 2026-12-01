@@ -1,4 +1,6 @@
 MODULE wlLeptonicOpacityTableModule
+
+  USE MPI, ONLY: MPI_Abort, MPI_COMM_WORLD
   USE wlKindModule, ONLY: DP
   USE, INTRINSIC :: ISO_FORTRAN_ENV, ONLY: INT64
   USE, INTRINSIC :: IEEE_ARITHMETIC, ONLY: IEEE_IS_FINITE
@@ -32,17 +34,31 @@ CONTAINS
     DEALLOCATE(MixedPrimitive,EnergyOrigin,LogTemperature,ChemicalCoordinate)
   END SUBROUTINE FinalizeMixedLeptonTables
 
-  SUBROUTINE PrepareMixedLeptonTables
+  SUBROUTINE PrepareMixedLeptonTables(Error_Option)
     USE wlEOSConstantsModule, ONLY: me,mmu
+    INTEGER, INTENT(OUT), OPTIONAL :: Error_Option
     INTEGER :: NE,NT,NH,ID,F,I,J,K,H,O,NF,First,SF
     INTEGER(INT64) :: Address
     REAL(DP) :: A,B,Base,LogScale,S,V,E1,E3
+    IF(PRESENT(Error_Option))Error_Option=0
     CALL FinalizeMixedLeptonTables
     NF=COUNT(SourceFields(12:14)>0)
     IF(NF==0)RETURN
     First=FINDLOC(SourceFields(12:14)>0,.TRUE.,DIM=1)+11
     NE=SourceShape(1,First);NT=SourceShape(3,First);NH=SourceShape(4,First)
-    IF(NE<2 .OR. NT<2 .OR. NH<2)ERROR STOP 'Missing mixed lepton tables.'
+    IF(NE<2 .OR. NT<2 .OR. NH<2)THEN
+        IF(PRESENT(Error_Option))THEN
+          Error_Option=1
+          CALL FinalizeMixedLeptonTables
+          RETURN
+        END IF
+        BLOCK
+          INTEGER :: AbortStatus
+          WRITE(*,'(A)') 'Missing mixed lepton tables.'
+          ! This existing fatal branch must terminate all MPI ranks.
+          CALL MPI_Abort( MPI_COMM_WORLD, 1, AbortStatus )
+        END BLOCK
+      END IF
     ALLOCATE(MixedPrimitive(NE,NE,NT,NH,2,NF),EnergyOrigin(NE,NE,NF),LogTemperature(NT),ChemicalCoordinate(NH))
     O=SourceAxisOffset(3,First);LogTemperature=SourceAxes(O:O+NT-1)
     O=SourceAxisOffset(4,First);ChemicalCoordinate=SourceAxes(O:O+NH-1)
@@ -51,11 +67,47 @@ CONTAINS
       ID=F+11
       IF(SourceFields(ID)==0)CYCLE
       SF=SF+1;MixedSlot(F)=SF
-      IF(SourceFields(ID)/=2 .OR. ANY(SourceShape(:,ID)/=[NE,NE,NT,NH]))ERROR STOP 'Inconsistent mixed lepton table shape.'
+      IF(SourceFields(ID)/=2 .OR. ANY(SourceShape(:,ID)/=[NE,NE,NT,NH]))THEN
+        IF(PRESENT(Error_Option))THEN
+          Error_Option=1
+          CALL FinalizeMixedLeptonTables
+          RETURN
+        END IF
+        BLOCK
+          INTEGER :: AbortStatus
+          WRITE(*,'(A)') 'Inconsistent mixed lepton table shape.'
+          ! This existing fatal branch must terminate all MPI ranks.
+          CALL MPI_Abort( MPI_COMM_WORLD, 1, AbortStatus )
+        END BLOCK
+      END IF
       O=SourceAxisOffset(3,ID)
-      IF(ANY(SourceAxes(O:O+NT-1)/=LogTemperature))ERROR STOP 'Inconsistent mixed lepton temperature grid.'
+      IF(ANY(SourceAxes(O:O+NT-1)/=LogTemperature))THEN
+        IF(PRESENT(Error_Option))THEN
+          Error_Option=1
+          CALL FinalizeMixedLeptonTables
+          RETURN
+        END IF
+        BLOCK
+          INTEGER :: AbortStatus
+          WRITE(*,'(A)') 'Inconsistent mixed lepton temperature grid.'
+          ! This existing fatal branch must terminate all MPI ranks.
+          CALL MPI_Abort( MPI_COMM_WORLD, 1, AbortStatus )
+        END BLOCK
+      END IF
       O=SourceAxisOffset(4,ID)
-      IF(ANY(SourceAxes(O:O+NH-1)/=ChemicalCoordinate))ERROR STOP 'Inconsistent mixed lepton chemical grid.'
+      IF(ANY(SourceAxes(O:O+NH-1)/=ChemicalCoordinate))THEN
+        IF(PRESENT(Error_Option))THEN
+          Error_Option=1
+          CALL FinalizeMixedLeptonTables
+          RETURN
+        END IF
+        BLOCK
+          INTEGER :: AbortStatus
+          WRITE(*,'(A)') 'Inconsistent mixed lepton chemical grid.'
+          ! This existing fatal branch must terminate all MPI ranks.
+          CALL MPI_Abort( MPI_COMM_WORLD, 1, AbortStatus )
+        END BLOCK
+      END IF
       DO H=1,NH
         CALL OccupationScale(ChemicalCoordinate(H),LogScale)
         DO K=1,NT
@@ -86,7 +138,7 @@ CONTAINS
 #endif
   END SUBROUTINE PrepareMixedLeptonTables
 
-  SUBROUTINE LookupMixedLeptonKernels(First,Last,I1,I3,E1,E3,T,MuE,MuM,Wanted,Phi,Used,NumberMoments)
+  SUBROUTINE LookupMixedLeptonKernels(First,Last,I1,I3,E1,E3,T,MuE,MuM,Wanted,Phi,Used,NumberMoments,MagnitudeScale_Option)
 #if defined(WEAKLIB_OMP_OL)
     !$OMP DECLARE TARGET
 #elif defined(WEAKLIB_OACC)
@@ -94,16 +146,17 @@ CONTAINS
 #endif
     INTEGER,INTENT(in) :: First,Last,I1,I3,NumberMoments
     REAL(DP),INTENT(in) :: E1,E3,T,MuE,MuM
+    REAL(DP),INTENT(in),OPTIONAL :: MagnitudeScale_Option
     LOGICAL,INTENT(in) :: Wanted(Last-First+1)
     REAL(DP),INTENT(out) :: Phi(Last-First+1,2)
     LOGICAL,INTENT(out) :: Used(Last-First+1)
     INTEGER :: P,J,F,Nodes(2),IT,M,NT,NE
     REAL(DP) :: LT,UT,U,V,Charge,Reverse,Omega,A,B,D,Shift,K(2)
     LOGICAL :: Swap,OK
-    Phi=0.0_DP;Used=.NOT.Wanted
+    Phi=0.0_DP; Used=.NOT.Wanted
     IF(.NOT.LeptonicTablesReady .OR. T<=0.0_DP .OR. NumberMoments<1 .OR. NumberMoments>2)RETURN
     IF(ALL(MixedSlot==0))RETURN
-    NT=SIZE(LogTemperature);NE=SIZE(MixedPrimitive,1)
+    NT=SIZE(LogTemperature); NE=SIZE(MixedPrimitive,1)
     IF(MIN(I1,I3)<1 .OR. MAX(I1,I3)>NE)RETURN
     LT=LOG(T)
     IF(LT<LogTemperature(1) .OR. LT>LogTemperature(NT))RETURN
@@ -112,13 +165,13 @@ CONTAINS
     DO P=First,Last
       J=P-First+1
       IF(.NOT.Wanted(J))CYCLE
-      Charge=1.0_DP;Swap=.FALSE.;Reverse=0.0_DP
+      Charge=1.0_DP; Swap=.FALSE.; Reverse=0.0_DP
       SELECT CASE(P)
       CASE(25:28)
-        F=1;Swap=P==26 .OR. P==28
+        F=1; Swap=P==26 .OR. P==28
         IF(P>=27)Charge=-1.0_DP
       CASE(29:32)
-        F=2;Swap=P==29 .OR. P==31
+        F=2; Swap=P==29 .OR. P==31
         IF(P<=30)Charge=-1.0_DP
       CASE(33:34)
         F=3
@@ -127,17 +180,17 @@ CONTAINS
         CYCLE
       END SELECT
       IF(MixedSlot(F)==0)CYCLE
-      Nodes=[I1,I3];U=E1;V=E3
+      Nodes=[I1,I3]; U=E1; V=E3
       IF(Swap)THEN
-        Nodes=[I3,I1];U=E3;V=E1;Reverse=1.0_DP
+        Nodes=[I3,I1]; U=E3; V=E1; Reverse=1.0_DP
       END IF
       Omega=U-V
       IF(F==3)Omega=U+V
-      A=Charge*MuE/T;B=(Charge*MuM-Omega)/T;D=A-B
+      A=Charge*MuE/T; B=(Charge*MuM-Omega)/T; D=A-B
       Shift=EnergyOrigin(Nodes(1),Nodes(2),MixedSlot(F))/T
       K=0.0_DP
       DO M=1,NumberMoments
-        CALL BlockedKernelValue(F,M,Nodes,IT,UT,A-Shift,B-Shift,D,Reverse,K(M),OK)
+        CALL BlockedKernelValue(F,M,Nodes,IT,UT,A-Shift,B-Shift,D,Reverse,K(M),OK,MagnitudeScale_Option)
         IF(.NOT.OK)EXIT
       END DO
       IF(.NOT.OK)CYCLE
@@ -146,6 +199,8 @@ CONTAINS
       Used(J)=ALL(IEEE_IS_FINITE(Phi(J,:)))
     END DO
   END SUBROUTINE LookupMixedLeptonKernels
+
+
 
   SUBROUTINE PrimitiveCell(F,M,Nodes,IT,UT,X,Value,Secant,IX,OK)
 #if defined(WEAKLIB_OMP_OL)
@@ -175,7 +230,7 @@ CONTAINS
     OK=IEEE_IS_FINITE(Value) .AND. IEEE_IS_FINITE(Secant)
   END SUBROUTINE PrimitiveCell
 
-  SUBROUTINE BlockedKernelValue(F,M,Nodes,IT,UT,XA,XB,Affinity,Reverse,Value,OK)
+  SUBROUTINE BlockedKernelValue(F,M,Nodes,IT,UT,XA,XB,Affinity,Reverse,Value,OK,MagnitudeScale_Option)
 #if defined(WEAKLIB_OMP_OL)
     !$OMP DECLARE TARGET
 #elif defined(WEAKLIB_OACC)
@@ -183,11 +238,17 @@ CONTAINS
 #endif
     INTEGER,INTENT(in) :: F,M,Nodes(2),IT
     REAL(DP),INTENT(in) :: UT,XA,XB,Affinity,Reverse
+    ! Optional existing native kernel unit factor. Applying it in the
+    ! same logarithmic product as charged-lepton blocking preserves
+    ! representable native rates when the unconverted kernel underflows.
+    ! PrimitiveCell secants are part of the rate VALUE, not material derivatives.
+    REAL(DP),INTENT(in),OPTIONAL :: MagnitudeScale_Option
     REAL(DP),INTENT(out) :: Value
     LOGICAL,INTENT(out) :: OK
     INTEGER :: IA,IB
     REAL(DP) :: A,B,D,LA,LB,MA,MB,SA,VA,SB,VB,MeanSlope,R,Boundary,Term1,Term2,LogFactor
-    Value=0.0_DP;A=MAX(XA,XB);B=MIN(XA,XB);D=ABS(Affinity)
+    REAL(DP) :: LogSA,LogSB,LogVB,Suppression
+    Value=0.0_DP; A=MAX(XA,XB); B=MIN(XA,XB); D=ABS(Affinity)
     CALL PrimitiveCell(F,M,Nodes,IT,UT,A,LA,MA,IA,OK)
     IF(.NOT.OK)RETURN
     CALL PrimitiveCell(F,M,Nodes,IT,UT,B,LB,MB,IB,OK)
@@ -202,6 +263,22 @@ CONTAINS
     END IF
     R=1.0_DP
     IF(D>0.0_DP)R=D/OneMinusExpMinus(D)
+    IF(PRESENT(MagnitudeScale_Option))THEN
+      OK=.FALSE.
+      IF(MagnitudeScale_Option<0.0_DP)RETURN
+      IF(MagnitudeScale_Option==0.0_DP)THEN
+        OK=.TRUE.
+        RETURN
+      END IF
+      CALL LogisticPair(A,SA,VA,LogOccupation_Option=LogSA)
+      CALL LogisticPair(B,SB,VB,LogOccupation_Option=LogSB,LogVacancy_Option=LogVB)
+      Suppression=MIN(Affinity,0.0_DP)-Reverse*Affinity+LOG(MagnitudeScale_Option)
+      Term1=ScaledValue(LA,LogSA+LogVB+Suppression)
+      Term2=ScaledValue(MeanSlope,LogSB+LOG(R)+Suppression)
+      Value=Term1+Term2
+      OK=Value>=0.0_DP.AND.IEEE_IS_FINITE(Value)
+      RETURN
+    END IF
     CALL LogisticPair(A,SA,VA)
     CALL LogisticPair(B,SB,VB)
     Term1=LA*SA*VB
@@ -220,7 +297,7 @@ CONTAINS
     OK=Value>=0.0_DP .AND. IEEE_IS_FINITE(Value)
   END SUBROUTINE BlockedKernelValue
 
-  SUBROUTINE LogisticPair(X,S,V)
+  SUBROUTINE LogisticPair(X,S,V,LogOccupation_Option,LogVacancy_Option)
 #if defined(WEAKLIB_OMP_OL)
     !$OMP DECLARE TARGET
 #elif defined(WEAKLIB_OACC)
@@ -228,12 +305,20 @@ CONTAINS
 #endif
     REAL(DP),INTENT(in) :: X
     REAL(DP),INTENT(out) :: S,V
-    REAL(DP) :: Z
+    REAL(DP),INTENT(out),OPTIONAL :: LogOccupation_Option,LogVacancy_Option
+    REAL(DP) :: Z,LogDenominator
     Z=EXP(-ABS(X))
     IF(X>=0.0_DP)THEN
       S=1.0_DP/(1.0_DP+Z);V=Z/(1.0_DP+Z)
     ELSE
       S=Z/(1.0_DP+Z);V=1.0_DP/(1.0_DP+Z)
+    END IF
+    ! Optional logs reuse the SAME exponential; do not reevaluate the
+    ! Fermi factors during joint coefficient value/action construction.
+    IF(PRESENT(LogOccupation_Option).OR.PRESENT(LogVacancy_Option))THEN
+      LogDenominator=LOG(1.0_DP+Z)
+      IF(PRESENT(LogOccupation_Option))LogOccupation_Option=MIN(X,0.0_DP)-LogDenominator
+      IF(PRESENT(LogVacancy_Option))LogVacancy_Option=-MAX(X,0.0_DP)-LogDenominator
     END IF
   END SUBROUTINE LogisticPair
 

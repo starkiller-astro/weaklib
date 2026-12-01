@@ -21,3 +21,4 @@ wlLeptonicOpacityTableIOModule.o: \
   wlLeptonicTableSourceModule.o \
   wlLeptonicOpacityTableModule.o \
   wlChargedLeptonScatteringTableModule.o
+

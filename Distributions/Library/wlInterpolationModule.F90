@@ -1145,11 +1145,13 @@ CONTAINS
 
     !CALL GetIndexAndDelta_Lin( X, Xs, iX, dX )
     !iX = Index1D_Lin( X, Xs )
-    iX = MAX( loX, MIN( hiX-1, loX + FLOOR( (hiX-loX)*(X-Xs(loX))/(Xs(hiX)-Xs(loX)) ) ) )
+    ! The production energy grid is not uniform in log(E). Use the existing
+    ! enclosing-cell locator; an affine index can extrapolate the wrong cell.
+    iX = MAX( loX, MIN( hiX-1, loX-1+Index1D(X,Xs,SIZE(Xs)) ) )
     dX = ( X - Xs(iX) ) / ( Xs(iX+1) - Xs(iX) )
     !CALL GetIndexAndDelta_Lin( Y, Ys, iY, dY )
     !iY = Index1D_Lin( Y, Ys )
-    iY = MAX( loY, MIN( hiY-1, loY + FLOOR( (hiY-loY)*(Y-Ys(loY))/(Ys(hiY)-Ys(loY)) ) ) )
+    iY = MAX( loY, MIN( hiY-1, loY-1+Index1D(Y,Ys,SIZE(Ys)) ) )
     dY = ( Y - Ys(iY) ) / ( Ys(iY+1) - Ys(iY) )
 
     !CALL LinearInterp2D_2DArray_Point &
@@ -1159,9 +1161,19 @@ CONTAINS
     p10 = Table(iX+1, iY  )
     p01 = Table(iX  , iY+1)
     p11 = Table(iX+1, iY+1)
-    Interpolant &
-      = 10.0d0 ** (   ( One - dY ) * ( ( One - dX ) * p00 + dX * p10 ) &
-                    +         dY   * ( ( One - dX ) * p01 + dX * p11 ) ) - OS
+    IF( dX <= 0.5_dp )THEN
+      p00 = p00 + dX * ( p10 - p00 )
+      p01 = p01 + dX * ( p11 - p01 )
+    ELSE
+      p00 = p10 + ( One - dX ) * ( p00 - p10 )
+      p01 = p11 + ( One - dX ) * ( p01 - p11 )
+    END IF
+    IF( dY <= 0.5_dp )THEN
+      p00 = p00 + dY * ( p01 - p00 )
+    ELSE
+      p00 = p01 + ( One - dY ) * ( p00 - p01 )
+    END IF
+    Interpolant = 10.0d0 ** p00 - OS
     !Interpolant &
     !  = 10.0d0**( &
     !      BiLinear &
@@ -1417,8 +1429,8 @@ CONTAINS
       dX = ( LogX(k) - LogXs(iX) ) / ( LogXs(iX+1) - LogXs(iX) )
 
 #if defined(WEAKLIB_OMP_OL)
-      !$OMP PARALLEL DO SIMD COLLAPSE(2) &
-      !$OMP PRIVATE( p00, p10, p01, p11 )
+    !$OMP PARALLEL DO SIMD COLLAPSE(2) &
+    !$OMP PRIVATE( p00, p10, p01, p11 )
       DO j = 1, SizeE
         DO i = 1, SizeE
           IF ( i <= j ) THEN
@@ -1434,8 +1446,8 @@ CONTAINS
       END DO
 #else
 #if defined(WEAKLIB_OACC)
-      !$ACC LOOP VECTOR &
-      !$ACC PRIVATE( i0, j0, i, j )
+    !$ACC LOOP VECTOR &
+    !$ACC PRIVATE( i0, j0, i, j )
 #endif
       DO ij = 1, SizeE*(SizeE+1)/2 ! Collapsed triangular loop: DO j = 1, SizeE ; DO i = 1, j
         j0 = MOD( (ij-1) / ( SizeE + 1 ), SizeE + 1 ) + 1
@@ -1550,9 +1562,9 @@ CONTAINS
       END DO
 
 #if defined(WEAKLIB_OMP_OL)
-      !$OMP PARALLEL DO SIMD COLLAPSE(2) &
-      !$OMP PRIVATE( Interp, SumInterp, &
-      !$OMP          p00, p10, p01, p11 )
+    !$OMP PARALLEL DO SIMD COLLAPSE(2) &
+    !$OMP PRIVATE( Interp, SumInterp, &
+    !$OMP          p00, p10, p01, p11 )
       DO j = 1, SizeE
         DO i = 1, SizeE
           IF ( i <= j ) THEN
@@ -1573,8 +1585,8 @@ CONTAINS
       END DO
 #else
 #if defined(WEAKLIB_OACC)
-      !$ACC LOOP VECTOR &
-      !$ACC PRIVATE( i0, j0, i, j, Interp, SumInterp )
+    !$ACC LOOP VECTOR &
+    !$ACC PRIVATE( i0, j0, i, j, Interp, SumInterp )
 #endif
       DO ij = 1, SizeE*(SizeE+1)/2 ! Collapsed triangular loop: DO j = 1, SizeE ; DO i = 1, j
         j0 = MOD( (ij-1) / ( SizeE + 1 ), SizeE + 1 ) + 1
@@ -1805,15 +1817,15 @@ CONTAINS
   END IF
 
 #if defined(WEAKLIB_OMP_OL)
-  !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD &
-  !$OMP MAP( to: LogD, LogDs, LogT, LogTs, Ye, Yes, LogYm, LogYms, OS, Table ) &
-  !$OMP MAP( from: Interpolant )
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD &
+    !$OMP MAP( to: LogD, LogDs, LogT, LogTs, Ye, Yes, LogYm, LogYms, OS, Table ) &
+    !$OMP MAP( from: Interpolant )
 #elif defined(WEAKLIB_OACC)
-  !$ACC PARALLEL LOOP GANG VECTOR &
-  !$ACC COPYIN( to: LogD, LogDs, LogT, LogTs, Ye, Yes, LogYm, LogYms, OS, Table ) &
-  !$ACC COPYOUT( Interpolant )
+    !$ACC PARALLEL LOOP GANG VECTOR &
+    !$ACC COPYIN( to: LogD, LogDs, LogT, LogTs, Ye, Yes, LogYm, LogYms, OS, Table ) &
+    !$ACC COPYOUT( Interpolant )
 #elif defined(WEAKLIB_OMP)
-  !$OMP PARALLEL DO
+    !$OMP PARALLEL DO
 #endif
   DO iP = 1, SIZE( LogYm )
 
@@ -1831,9 +1843,9 @@ END SUBROUTINE LogInterpolateSingleVariable_4DEOS_Custom
 SUBROUTINE LogInterpolateSingleVariable_4DEOS_Custom_Point &
   ( LogD, LogT, Ye, LogYm, LogDs, LogTs, Yes, LogYms, OS, Table, Interpolant )
 #if defined(WEAKLIB_OMP_OL)
-  !$OMP DECLARE TARGET
+    !$OMP DECLARE TARGET
 #elif defined(WEAKLIB_OACC)
-  !$ACC ROUTINE SEQ
+    !$ACC ROUTINE SEQ
 #endif
 
   REAL(dp), INTENT(in)  :: LogD     , LogT     , Ye     , LogYm
@@ -2096,11 +2108,11 @@ END SUBROUTINE LogInterpolateSingleVariable_4DEOS_Custom_Point
       aX = One / ( LogXs(iX+1) - LogXs(iX) ) / 10.0d0**LogX(k)
 
 #if defined(WEAKLIB_OMP_OL)
-      !$OMP PARALLEL DO SIMD &
-      !$OMP PRIVATE( i0, j0, i, j )
+    !$OMP PARALLEL DO SIMD &
+    !$OMP PRIVATE( i0, j0, i, j )
 #elif defined(WEAKLIB_OACC)
-      !$ACC LOOP VECTOR &
-      !$ACC PRIVATE( i0, j0, i, j )
+    !$ACC LOOP VECTOR &
+    !$ACC PRIVATE( i0, j0, i, j )
 #endif
       DO ij = 1, SizeE*(SizeE+1)/2 ! Collapsed triangular loop: DO j = 1, SizeE ; DO i = 1, j
         j0 = MOD( (ij-1) / ( SizeE + 1 ), SizeE + 1 ) + 1

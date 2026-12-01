@@ -1,4 +1,6 @@
 MODULE wlChargedLeptonScatteringTableModule
+
+  USE MPI, ONLY: MPI_Abort, MPI_COMM_WORLD
   USE wlKindModule, ONLY: DP
   USE, INTRINSIC :: ISO_FORTRAN_ENV, ONLY: INT64
   USE wlLeptonicTableSourceModule, ONLY: SourceFields,SourceShape,SourceAxisOffset,SourceOffset,SourceAxes,SourceValues
@@ -47,7 +49,8 @@ CONTAINS
 #endif
   END SUBROUTINE FinalizeChargedLeptonScatteringTables
 
-  SUBROUTINE PrepareChargedLeptonScatteringTables
+  SUBROUTINE PrepareChargedLeptonScatteringTables(Error_Option)
+    INTEGER, INTENT(OUT), OPTIONAL :: Error_Option
     INTEGER :: NE,NT,NXi,NH,I,J,K,H,Q,L,F,O,IP,IM,EtaCount,Family,ID,FourthProcess,NF,First,SF
     INTEGER(INT64) :: Address,StrideT,StrideXi
     REAL(DP) :: Eta(152),Ratio,T,Origin,Xp,Xm,Up,Um,Sp,Sm,DPScale,Base,WP,WM,Mass
@@ -55,6 +58,7 @@ CONTAINS
     REAL(DP) :: Lambda(3,3)
     REAL(DP) :: P(6),M(6),Value(4),Moment(4),Raw(6),Coupling(3),MagnitudeScale
     INTEGER :: Probes(3)
+    IF(PRESENT(Error_Option))Error_Option=0
     CALL FinalizeChargedLeptonScatteringTables
     NF=COUNT(SourceFields([4,8])>0)
     IF(NF==0)RETURN
@@ -82,9 +86,33 @@ CONTAINS
     ID=4*Family
     IF(SourceFields(ID)/=6)CYCLE
     SF=SF+1;ScatteringSlot(Family)=SF
-    IF(ANY(SourceShape(:,ID)/=SourceShape(:,First)))ERROR STOP 'Neutral table axes do not match.'
+    IF(ANY(SourceShape(:,ID)/=SourceShape(:,First)))THEN
+          IF(PRESENT(Error_Option))THEN
+            Error_Option=1
+            CALL FinalizeChargedLeptonScatteringTables
+            RETURN
+          END IF
+          BLOCK
+            INTEGER :: AbortStatus
+            WRITE(*,'(A)') 'Neutral table axes do not match.'
+            ! This existing fatal branch must terminate all MPI ranks.
+            CALL MPI_Abort( MPI_COMM_WORLD, 1, AbortStatus )
+          END BLOCK
+        END IF
     O=SourceAxisOffset(3,ID)
-    IF(ANY(SourceAxes(O:O+NT-1)/=LogTemperature))ERROR STOP 'Neutral temperature axes do not match.'
+    IF(ANY(SourceAxes(O:O+NT-1)/=LogTemperature))THEN
+          IF(PRESENT(Error_Option))THEN
+            Error_Option=1
+            CALL FinalizeChargedLeptonScatteringTables
+            RETURN
+          END IF
+          BLOCK
+            INTEGER :: AbortStatus
+            WRITE(*,'(A)') 'Neutral temperature axes do not match.'
+            ! This existing fatal branch must terminate all MPI ranks.
+            CALL MPI_Abort( MPI_COMM_WORLD, 1, AbortStatus )
+          END BLOCK
+        END IF
     O=SourceAxisOffset(4,ID);Xi=SourceAxes(O:O+NXi-1)
     Probes=[1,3,5];FourthProcess=7;Mass=me
     IF(Family==2)THEN
@@ -142,7 +170,19 @@ CONTAINS
         Moment(2)=WP*P(5)+WM*M(4)
         Moment(3)=WP*P(6)+WM*(M(6)+FourthCurrentRatio(Family)*(M(5)-M(4)))
         Moment(4)=Moment(3)+FourthCurrentRatio(Family)*(Moment(2)-Moment(1))
-        IF(ANY(Value<=0.0_DP))ERROR STOP 'Nonpositive prepared electron scattering kernel.'
+        IF(ANY(Value<=0.0_DP))THEN
+          IF(PRESENT(Error_Option))THEN
+            Error_Option=1
+            CALL FinalizeChargedLeptonScatteringTables
+            RETURN
+          END IF
+          BLOCK
+            INTEGER :: AbortStatus
+            WRITE(*,'(A)') 'Nonpositive prepared electron scattering kernel.'
+            ! This existing fatal branch must terminate all MPI ranks.
+            CALL MPI_Abort( MPI_COMM_WORLD, 1, AbortStatus )
+          END BLOCK
+        END IF
         LogNumberKernel(I,J,K,H,:,SF)=(Base+LOG(Value(1:3)))/LOG(10.0_DP)
         IF(Family==2)LogNumberKernel(I,J,K,H,:,SF)=LOG(Value(1:3)/(WP+WM))/LOG(10.0_DP)
         AngularRatio(I,J,K,H,:,SF)=Moment/Value
@@ -163,6 +203,8 @@ CONTAINS
     !$ACC   ElectronScatteringTableReady,MuonScatteringTableReady,FourthCurrentRatio,ScatteringSlot)
 #endif
   END SUBROUTINE PrepareChargedLeptonScatteringTables
+
+
 
   SUBROUTINE InterpolateElectronScatteringTable(T,Mu,Active,NPoints,Indices,Phi,FailureCode)
     REAL(DP), INTENT(IN) :: T(:),Mu(:)

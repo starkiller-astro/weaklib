@@ -1,5 +1,7 @@
 MODULE wlIOModuleHDF
 
+
+  USE MPI, ONLY: MPI_Abort, MPI_COMM_WORLD
   USE wlKindModule, ONLY: dp
   USE wlThermoStateModule
   USE wlDependentVariablesModule
@@ -127,7 +129,11 @@ CONTAINS
       IF( hdferr .ne. 0 ) THEN
         WRITE(*,*) 'Unable to open ',TRIM( FileName )
         WRITE(*,*) 'Aborting.'
-        STOP
+        BLOCK
+          INTEGER :: AbortStatus
+          ! This existing fatal branch must terminate all MPI ranks.
+          CALL MPI_Abort( MPI_COMM_WORLD, 1, AbortStatus )
+        END BLOCK
       ENDIF 
       CALL h5eclear_f( hdferr )
       CALL h5eset_auto_f( 1, hdferr )
@@ -169,7 +175,11 @@ CONTAINS
       IF ( hdferr .ne. 0 ) THEN
         WRITE(*,*) 'Group ', TRIM( GroupName ), ' not found in ', TRIM( FileName ) 
         WRITE(*,*) 'Aborting.'
-        STOP
+        BLOCK
+          INTEGER :: AbortStatus
+          ! This existing fatal branch must terminate all MPI ranks.
+          CALL MPI_Abort( MPI_COMM_WORLD, 1, AbortStatus )
+        END BLOCK
       ENDIF
 
       CALL h5eclear_f( hdferr )
@@ -198,7 +208,11 @@ CONTAINS
     IF( hdferr .ne. 0 ) THEN
       WRITE(*,*) 'Dataset ', TRIM( name ), ' not found in ', TRIM( FileName )
       WRITE(*,*) 'Aborting.'
-      STOP 
+      BLOCK
+        INTEGER :: AbortStatus
+        ! This existing fatal branch must terminate all MPI ranks.
+        CALL MPI_Abort( MPI_COMM_WORLD, 1, AbortStatus )
+      END BLOCK
     ENDIF
 
     CALL h5eclear_f( hdferr )
