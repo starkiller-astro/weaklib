@@ -339,6 +339,7 @@ CONTAINS
     IF(NE<2 .OR. ANY(.NOT.IEEE_IS_FINITE(Energies)))RETURN
     IF(ANY(Energies<=0.0_DP))RETURN
     IF(ANY(Energies(2:)<=Energies(:NE-1)))RETURN
+    ALLOCATE( LogEnergy(SIZE(Energies)) )
     LogEnergy=LOG(Energies)
     InputShape=SourceShape;InputAxes=SourceAxisOffset;InputOffset=SourceOffset
     OldAxes=SourceAxes
