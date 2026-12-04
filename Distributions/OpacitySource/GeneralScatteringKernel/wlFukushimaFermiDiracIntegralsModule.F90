@@ -22,66 +22,95 @@ MODULE wlFukushimaFermiDiracIntegralsModule
   REAL(DP), PARAMETER :: FD_BoltzmannCut  = -38.0_DP
   REAL(DP), PARAMETER :: FD_DegenerateCut =  46.0_DP
 
-  REAL(DP), PARAMETER :: F0LowNumerator(5) = [ &
-    22696.212613236665_DP, 5222.066792356513_DP, 357.62332642535455_DP, &
-    6.916779287994814_DP, 0.002000960648278158_DP]
-  REAL(DP), PARAMETER :: F0MiddleNumerator(9) = [ &
-    159.601717762461_DP, 23.71939423382787_DP, 0.37778326873061435_DP, &
-    10.518167770957751_DP, 3.781813261422716_DP, -0.4419986766149336_DP, &
-    -0.45007295911392825_DP, -0.07347987770567235_DP, 0.0009154545700098942_DP]
-  REAL(DP), PARAMETER :: F0LowDenominator(5) = [ &
-    45392.42522647333_DP, 14539.59806792738_DP, 1611.3647669310967_DP, &
-    71.0721785627268_DP, 1.0_DP]
-  REAL(DP), PARAMETER :: F0MiddleDenominator(8) = [ &
-    284.2603212774597_DP, 315.2592651624449_DP, 310.2713981221035_DP, &
-    206.21640678892183_DP, 96.77898293084927_DP, 35.45659148908117_DP, &
-    8.176231544273897_DP, 1.0_DP]
-  REAL(DP), PARAMETER :: F1LowNumerator(5) = [ &
-    22189.107080794507_DP, 4915.927009087468_DP, 322.90138616888134_DP, &
-    5.989744296580454_DP, 0.003976411737743751_DP]
-  REAL(DP), PARAMETER :: F1MiddleNumerator(9) = [ &
-    145.4881671823301_DP, 251.39282447157692_DP, 56.653714191278304_DP, &
-    17.99189853635097_DP, 20.13691155580998_DP, 7.096593902285561_DP, &
-    0.19970118019791264_DP, -0.40317313292588625_DP, -0.07929667014982227_DP]
-  REAL(DP), PARAMETER :: F1LowDenominator(5) = [ &
-    88756.42832317803_DP, 25002.319754655382_DP, 2389.0627723730663_DP, &
-    88.37621455369276_DP, 1.0_DP]
-  REAL(DP), PARAMETER :: F1MiddleDenominator(9) = [ &
-    606.075770771604_DP, 374.1806357435014_DP, 252.1367051536344_DP, &
-    27.2746245830016_DP, -61.57766112137513_DP, -53.72117554363975_DP, &
-    -25.67845487869295_DP, -7.199581952015472_DP, -1.0_DP]
-  REAL(DP), PARAMETER :: F2LowNumerator(4) = [ &
-    1914.0674818493574_DP, 273.0857567009814_DP, 8.58616102178501_DP, &
-    0.01618902437637414_DP]
-  REAL(DP), PARAMETER :: F2MiddleNumerator(9) = [ &
-    2711.4967825912886_DP, 1299.8546091488415_DP, 222.60613419789505_DP, &
-    172.88185521558293_DP, 112.95103804068205_DP, 24.037648212889863_DP, &
-    -2.683935493338787_DP, -2.1407742141171995_DP, -0.32618829977139724_DP]
-  REAL(DP), PARAMETER :: F2LowDenominator(4) = [ &
-    7656.269927397446_DP, 1399.3544221090663_DP, 72.9291529154754_DP, &
-    1.0_DP]
-  REAL(DP), PARAMETER :: F2MiddleDenominator(9) = [ &
-    2517.172665991705_DP, 3038.7689794575776_DP, 2541.782351237263_DP, &
-    1428.0589853413435_DP, 531.6237803599613_DP, 122.54595216479181_DP, &
-    8.39576865511505_DP, -3.914270209691908_DP, -1.0_DP]
+  ! Scalar minimax rational coefficients (Fukushima 2014). Stored as scalar
+  ! PARAMETERs rather than module PARAMETER arrays so GPU offload compilers
+  ! (notably Cray Fortran) fold them into immediate constants without
+  ! materializing undeclared static global arrays inside DECLARE TARGET routines.
+  REAL(DP), PARAMETER :: F0LowNum_1 = 22696.212613236665_DP
+  REAL(DP), PARAMETER :: F0LowNum_2 = 5222.066792356513_DP
+  REAL(DP), PARAMETER :: F0LowNum_3 = 357.62332642535455_DP
+  REAL(DP), PARAMETER :: F0LowNum_4 = 6.916779287994814_DP
+  REAL(DP), PARAMETER :: F0LowNum_5 = 0.002000960648278158_DP
+  REAL(DP), PARAMETER :: F0MidNum_1 = 159.601717762461_DP
+  REAL(DP), PARAMETER :: F0MidNum_2 = 23.71939423382787_DP
+  REAL(DP), PARAMETER :: F0MidNum_3 = 0.37778326873061435_DP
+  REAL(DP), PARAMETER :: F0MidNum_4 = 10.518167770957751_DP
+  REAL(DP), PARAMETER :: F0MidNum_5 = 3.781813261422716_DP
+  REAL(DP), PARAMETER :: F0MidNum_6 = -0.4419986766149336_DP
+  REAL(DP), PARAMETER :: F0MidNum_7 = -0.45007295911392825_DP
+  REAL(DP), PARAMETER :: F0MidNum_8 = -0.07347987770567235_DP
+  REAL(DP), PARAMETER :: F0MidNum_9 = 0.0009154545700098942_DP
+  REAL(DP), PARAMETER :: F0LowDen_1 = 45392.42522647333_DP
+  REAL(DP), PARAMETER :: F0LowDen_2 = 14539.59806792738_DP
+  REAL(DP), PARAMETER :: F0LowDen_3 = 1611.3647669310967_DP
+  REAL(DP), PARAMETER :: F0LowDen_4 = 71.0721785627268_DP
+  REAL(DP), PARAMETER :: F0LowDen_5 = 1.0_DP
+  REAL(DP), PARAMETER :: F0MidDen_1 = 284.2603212774597_DP
+  REAL(DP), PARAMETER :: F0MidDen_2 = 315.2592651624449_DP
+  REAL(DP), PARAMETER :: F0MidDen_3 = 310.2713981221035_DP
+  REAL(DP), PARAMETER :: F0MidDen_4 = 206.21640678892183_DP
+  REAL(DP), PARAMETER :: F0MidDen_5 = 96.77898293084927_DP
+  REAL(DP), PARAMETER :: F0MidDen_6 = 35.45659148908117_DP
+  REAL(DP), PARAMETER :: F0MidDen_7 = 8.176231544273897_DP
+  REAL(DP), PARAMETER :: F0MidDen_8 = 1.0_DP
+  REAL(DP), PARAMETER :: F1LowNum_1 = 22189.107080794507_DP
+  REAL(DP), PARAMETER :: F1LowNum_2 = 4915.927009087468_DP
+  REAL(DP), PARAMETER :: F1LowNum_3 = 322.90138616888134_DP
+  REAL(DP), PARAMETER :: F1LowNum_4 = 5.989744296580454_DP
+  REAL(DP), PARAMETER :: F1LowNum_5 = 0.003976411737743751_DP
+  REAL(DP), PARAMETER :: F1MidNum_1 = 145.4881671823301_DP
+  REAL(DP), PARAMETER :: F1MidNum_2 = 251.39282447157692_DP
+  REAL(DP), PARAMETER :: F1MidNum_3 = 56.653714191278304_DP
+  REAL(DP), PARAMETER :: F1MidNum_4 = 17.99189853635097_DP
+  REAL(DP), PARAMETER :: F1MidNum_5 = 20.13691155580998_DP
+  REAL(DP), PARAMETER :: F1MidNum_6 = 7.096593902285561_DP
+  REAL(DP), PARAMETER :: F1MidNum_7 = 0.19970118019791264_DP
+  REAL(DP), PARAMETER :: F1MidNum_8 = -0.40317313292588625_DP
+  REAL(DP), PARAMETER :: F1MidNum_9 = -0.07929667014982227_DP
+  REAL(DP), PARAMETER :: F1LowDen_1 = 88756.42832317803_DP
+  REAL(DP), PARAMETER :: F1LowDen_2 = 25002.319754655382_DP
+  REAL(DP), PARAMETER :: F1LowDen_3 = 2389.0627723730663_DP
+  REAL(DP), PARAMETER :: F1LowDen_4 = 88.37621455369276_DP
+  REAL(DP), PARAMETER :: F1LowDen_5 = 1.0_DP
+  REAL(DP), PARAMETER :: F1MidDen_1 = 606.075770771604_DP
+  REAL(DP), PARAMETER :: F1MidDen_2 = 374.1806357435014_DP
+  REAL(DP), PARAMETER :: F1MidDen_3 = 252.1367051536344_DP
+  REAL(DP), PARAMETER :: F1MidDen_4 = 27.2746245830016_DP
+  REAL(DP), PARAMETER :: F1MidDen_5 = -61.57766112137513_DP
+  REAL(DP), PARAMETER :: F1MidDen_6 = -53.72117554363975_DP
+  REAL(DP), PARAMETER :: F1MidDen_7 = -25.67845487869295_DP
+  REAL(DP), PARAMETER :: F1MidDen_8 = -7.199581952015472_DP
+  REAL(DP), PARAMETER :: F1MidDen_9 = -1.0_DP
+  REAL(DP), PARAMETER :: F2LowNum_1 = 1914.0674818493574_DP
+  REAL(DP), PARAMETER :: F2LowNum_2 = 273.0857567009814_DP
+  REAL(DP), PARAMETER :: F2LowNum_3 = 8.58616102178501_DP
+  REAL(DP), PARAMETER :: F2LowNum_4 = 0.01618902437637414_DP
+  REAL(DP), PARAMETER :: F2MidNum_1 = 2711.4967825912886_DP
+  REAL(DP), PARAMETER :: F2MidNum_2 = 1299.8546091488415_DP
+  REAL(DP), PARAMETER :: F2MidNum_3 = 222.60613419789505_DP
+  REAL(DP), PARAMETER :: F2MidNum_4 = 172.88185521558293_DP
+  REAL(DP), PARAMETER :: F2MidNum_5 = 112.95103804068205_DP
+  REAL(DP), PARAMETER :: F2MidNum_6 = 24.037648212889863_DP
+  REAL(DP), PARAMETER :: F2MidNum_7 = -2.683935493338787_DP
+  REAL(DP), PARAMETER :: F2MidNum_8 = -2.1407742141171995_DP
+  REAL(DP), PARAMETER :: F2MidNum_9 = -0.32618829977139724_DP
+  REAL(DP), PARAMETER :: F2LowDen_1 = 7656.269927397446_DP
+  REAL(DP), PARAMETER :: F2LowDen_2 = 1399.3544221090663_DP
+  REAL(DP), PARAMETER :: F2LowDen_3 = 72.9291529154754_DP
+  REAL(DP), PARAMETER :: F2LowDen_4 = 1.0_DP
+  REAL(DP), PARAMETER :: F2MidDen_1 = 2517.172665991705_DP
+  REAL(DP), PARAMETER :: F2MidDen_2 = 3038.7689794575776_DP
+  REAL(DP), PARAMETER :: F2MidDen_3 = 2541.782351237263_DP
+  REAL(DP), PARAMETER :: F2MidDen_4 = 1428.0589853413435_DP
+  REAL(DP), PARAMETER :: F2MidDen_5 = 531.6237803599613_DP
+  REAL(DP), PARAMETER :: F2MidDen_6 = 122.54595216479181_DP
+  REAL(DP), PARAMETER :: F2MidDen_7 = 8.39576865511505_DP
+  REAL(DP), PARAMETER :: F2MidDen_8 = -3.914270209691908_DP
+  REAL(DP), PARAMETER :: F2MidDen_9 = -1.0_DP
 
 CONTAINS
 
 
-  PURE FUNCTION HornerPolynomial( Argument, Coefficients ) RESULT( Value )
-#if defined(WEAKLIB_OMP_OL)
-    !$OMP DECLARE TARGET
-#elif defined(WEAKLIB_OACC)
-    !$ACC ROUTINE SEQ
-#endif
-    REAL(DP), INTENT(in) :: Argument, Coefficients(:)
-    REAL(DP) :: Value
-    INTEGER :: iCoefficient
-    Value = Coefficients(SIZE(Coefficients))
-    DO iCoefficient = SIZE(Coefficients)-1, 1, -1
-      Value = Coefficients(iCoefficient)+Argument*Value
-    END DO
-  END FUNCTION HornerPolynomial
 
 
 
@@ -120,10 +149,12 @@ CONTAINS
       t  = ex * EXP_TWO
 
       ! Evaluate numerator polynomial using Horner's method
-      num = HornerPolynomial(t,F0LowNumerator)
+      num = F0LowNum_1 + t * ( F0LowNum_2 + t * ( F0LowNum_3 &
+           + t * ( F0LowNum_4 + t * F0LowNum_5 ) ) )
 
       ! Evaluate denominator polynomial using Horner's method
-      den = HornerPolynomial(t,F0LowDenominator)
+      den = F0LowDen_1 + t * ( F0LowDen_2 + t * ( F0LowDen_3 &
+           + t * ( F0LowDen_4 + t * F0LowDen_5 ) ) )
 
       fd = ex * (1.0_DP - ex * (num / den))
 
@@ -135,10 +166,14 @@ CONTAINS
       t = 1.0_DP - s
 
       ! Evaluate numerator polynomial
-      num = HornerPolynomial(t,F0MiddleNumerator)
+      num = F0MidNum_1 + t * ( F0MidNum_2 + t * ( F0MidNum_3 &
+           + t * ( F0MidNum_4 + t * ( F0MidNum_5 + t * ( F0MidNum_6 &
+           + t * ( F0MidNum_7 + t * ( F0MidNum_8 + t * F0MidNum_9 ) ) ) ) ) ) )
 
       ! Evaluate denominator polynomial
-      den = HornerPolynomial(s,F0MiddleDenominator)
+      den = F0MidDen_1 + s * ( F0MidDen_2 + s * ( F0MidDen_3 &
+           + s * ( F0MidDen_4 + s * ( F0MidDen_5 + s * ( F0MidDen_6 &
+           + s * ( F0MidDen_7 + s * F0MidDen_8 ) ) ) ) ) )
 
       fd = num / den
     END IF
@@ -189,10 +224,12 @@ CONTAINS
       t  = ex * EXP_TWO
 
       ! Evaluate numerator polynomial using Horner's method
-      num = HornerPolynomial(t,F1LowNumerator)
+      num = F1LowNum_1 + t * ( F1LowNum_2 + t * ( F1LowNum_3 &
+           + t * ( F1LowNum_4 + t * F1LowNum_5 ) ) )
 
       ! Evaluate denominator polynomial using Horner's method
-      den = HornerPolynomial(t,F1LowDenominator)
+      den = F1LowDen_1 + t * ( F1LowDen_2 + t * ( F1LowDen_3 &
+           + t * ( F1LowDen_4 + t * F1LowDen_5 ) ) )
 
       fd = ex * (1.0_DP - ex * (num / den))
 
@@ -204,10 +241,14 @@ CONTAINS
       t = 1.0_DP - s
 
       ! Evaluate numerator polynomial
-      num = HornerPolynomial(t,F1MiddleNumerator)
+      num = F1MidNum_1 + t * ( F1MidNum_2 + t * ( F1MidNum_3 &
+           + t * ( F1MidNum_4 + t * ( F1MidNum_5 + t * ( F1MidNum_6 &
+           + t * ( F1MidNum_7 + t * ( F1MidNum_8 + t * F1MidNum_9 ) ) ) ) ) ) )
 
       ! Evaluate denominator polynomial
-      den = HornerPolynomial(s,F1MiddleDenominator)
+      den = F1MidDen_1 + s * ( F1MidDen_2 + s * ( F1MidDen_3 &
+           + s * ( F1MidDen_4 + s * ( F1MidDen_5 + s * ( F1MidDen_6 &
+           + s * ( F1MidDen_7 + s * ( F1MidDen_8 + s * F1MidDen_9 ) ) ) ) ) ) )
 
       fd = num / den
     END IF
@@ -258,10 +299,12 @@ CONTAINS
       t  = ex * EXP_TWO
 
       ! Evaluate numerator polynomial using Horner's method
-      num = HornerPolynomial(t,F2LowNumerator)
+      num = F2LowNum_1 + t * ( F2LowNum_2 + t * ( F2LowNum_3 &
+           + t * F2LowNum_4 ) )
 
       ! Evaluate denominator polynomial using Horner's method
-      den = HornerPolynomial(t,F2LowDenominator)
+      den = F2LowDen_1 + t * ( F2LowDen_2 + t * ( F2LowDen_3 &
+           + t * F2LowDen_4 ) )
 
       fd = ex * (2.0_DP - ex * (num / den))
 
@@ -273,10 +316,14 @@ CONTAINS
       t = 1.0_DP - s
 
       ! Evaluate numerator polynomial
-      num = HornerPolynomial(t,F2MiddleNumerator)
+      num = F2MidNum_1 + t * ( F2MidNum_2 + t * ( F2MidNum_3 &
+           + t * ( F2MidNum_4 + t * ( F2MidNum_5 + t * ( F2MidNum_6 &
+           + t * ( F2MidNum_7 + t * ( F2MidNum_8 + t * F2MidNum_9 ) ) ) ) ) ) )
 
       ! Evaluate denominator polynomial
-      den = HornerPolynomial(s,F2MiddleDenominator)
+      den = F2MidDen_1 + s * ( F2MidDen_2 + s * ( F2MidDen_3 &
+           + s * ( F2MidDen_4 + s * ( F2MidDen_5 + s * ( F2MidDen_6 &
+           + s * ( F2MidDen_7 + s * ( F2MidDen_8 + s * F2MidDen_9 ) ) ) ) ) ) )
 
       fd = num / den
     END IF
@@ -336,20 +383,20 @@ CONTAINS
       ex = EXP( x )
       t  = ex * EXP_TWO_FD
 
-      n0 = F0LowNumerator(1) + t * ( F0LowNumerator(2) + t * ( F0LowNumerator(3) &
-           + t * ( F0LowNumerator(4) + t * F0LowNumerator(5) ) ) )
-      d0 = F0LowDenominator(1) + t * ( F0LowDenominator(2) + t * ( F0LowDenominator(3) &
-           + t * ( F0LowDenominator(4) + t * F0LowDenominator(5) ) ) )
+      n0 = F0LowNum_1 + t * ( F0LowNum_2 + t * ( F0LowNum_3 &
+           + t * ( F0LowNum_4 + t * F0LowNum_5 ) ) )
+      d0 = F0LowDen_1 + t * ( F0LowDen_2 + t * ( F0LowDen_3 &
+           + t * ( F0LowDen_4 + t * F0LowDen_5 ) ) )
 
-      n1 = F1LowNumerator(1) + t * ( F1LowNumerator(2) + t * ( F1LowNumerator(3) &
-           + t * ( F1LowNumerator(4) + t * F1LowNumerator(5) ) ) )
-      d1 = F1LowDenominator(1) + t * ( F1LowDenominator(2) + t * ( F1LowDenominator(3) &
-           + t * ( F1LowDenominator(4) + t * F1LowDenominator(5) ) ) )
+      n1 = F1LowNum_1 + t * ( F1LowNum_2 + t * ( F1LowNum_3 &
+           + t * ( F1LowNum_4 + t * F1LowNum_5 ) ) )
+      d1 = F1LowDen_1 + t * ( F1LowDen_2 + t * ( F1LowDen_3 &
+           + t * ( F1LowDen_4 + t * F1LowDen_5 ) ) )
 
-      n2 = F2LowNumerator(1) + t * ( F2LowNumerator(2) + t * ( F2LowNumerator(3) &
-           + t * F2LowNumerator(4) ) )
-      d2 = F2LowDenominator(1) + t * ( F2LowDenominator(2) + t * ( F2LowDenominator(3) &
-           + t * F2LowDenominator(4) ) )
+      n2 = F2LowNum_1 + t * ( F2LowNum_2 + t * ( F2LowNum_3 &
+           + t * F2LowNum_4 ) )
+      d2 = F2LowDen_1 + t * ( F2LowDen_2 + t * ( F2LowDen_3 &
+           + t * F2LowDen_4 ) )
 
       ! Combine the three strictly positive, bounded O(1e4-1e5) denominators into one division.
       d01   = d0 * d1
@@ -361,26 +408,26 @@ CONTAINS
       s = -0.5_DP * x
       t = 1.0_DP - s
 
-      n0 = F0MiddleNumerator(1) + t * ( F0MiddleNumerator(2) + t * ( F0MiddleNumerator(3) &
-           + t * ( F0MiddleNumerator(4) + t * ( F0MiddleNumerator(5) + t * ( F0MiddleNumerator(6) &
-           + t * ( F0MiddleNumerator(7) + t * ( F0MiddleNumerator(8) + t * F0MiddleNumerator(9) ) ) ) ) ) ) )
-      d0 = F0MiddleDenominator(1) + s * ( F0MiddleDenominator(2) + s * ( F0MiddleDenominator(3) &
-           + s * ( F0MiddleDenominator(4) + s * ( F0MiddleDenominator(5) + s * ( F0MiddleDenominator(6) &
-           + s * ( F0MiddleDenominator(7) + s * F0MiddleDenominator(8) ) ) ) ) ) )
+      n0 = F0MidNum_1 + t * ( F0MidNum_2 + t * ( F0MidNum_3 &
+           + t * ( F0MidNum_4 + t * ( F0MidNum_5 + t * ( F0MidNum_6 &
+           + t * ( F0MidNum_7 + t * ( F0MidNum_8 + t * F0MidNum_9 ) ) ) ) ) ) )
+      d0 = F0MidDen_1 + s * ( F0MidDen_2 + s * ( F0MidDen_3 &
+           + s * ( F0MidDen_4 + s * ( F0MidDen_5 + s * ( F0MidDen_6 &
+           + s * ( F0MidDen_7 + s * F0MidDen_8 ) ) ) ) ) )
 
-      n1 = F1MiddleNumerator(1) + t * ( F1MiddleNumerator(2) + t * ( F1MiddleNumerator(3) &
-           + t * ( F1MiddleNumerator(4) + t * ( F1MiddleNumerator(5) + t * ( F1MiddleNumerator(6) &
-           + t * ( F1MiddleNumerator(7) + t * ( F1MiddleNumerator(8) + t * F1MiddleNumerator(9) ) ) ) ) ) ) )
-      d1 = F1MiddleDenominator(1) + s * ( F1MiddleDenominator(2) + s * ( F1MiddleDenominator(3) &
-           + s * ( F1MiddleDenominator(4) + s * ( F1MiddleDenominator(5) + s * ( F1MiddleDenominator(6) &
-           + s * ( F1MiddleDenominator(7) + s * ( F1MiddleDenominator(8) + s * F1MiddleDenominator(9) ) ) ) ) ) ) )
+      n1 = F1MidNum_1 + t * ( F1MidNum_2 + t * ( F1MidNum_3 &
+           + t * ( F1MidNum_4 + t * ( F1MidNum_5 + t * ( F1MidNum_6 &
+           + t * ( F1MidNum_7 + t * ( F1MidNum_8 + t * F1MidNum_9 ) ) ) ) ) ) )
+      d1 = F1MidDen_1 + s * ( F1MidDen_2 + s * ( F1MidDen_3 &
+           + s * ( F1MidDen_4 + s * ( F1MidDen_5 + s * ( F1MidDen_6 &
+           + s * ( F1MidDen_7 + s * ( F1MidDen_8 + s * F1MidDen_9 ) ) ) ) ) ) )
 
-      n2 = F2MiddleNumerator(1) + t * ( F2MiddleNumerator(2) + t * ( F2MiddleNumerator(3) &
-           + t * ( F2MiddleNumerator(4) + t * ( F2MiddleNumerator(5) + t * ( F2MiddleNumerator(6) &
-           + t * ( F2MiddleNumerator(7) + t * ( F2MiddleNumerator(8) + t * F2MiddleNumerator(9) ) ) ) ) ) ) )
-      d2 = F2MiddleDenominator(1) + s * ( F2MiddleDenominator(2) + s * ( F2MiddleDenominator(3) &
-           + s * ( F2MiddleDenominator(4) + s * ( F2MiddleDenominator(5) + s * ( F2MiddleDenominator(6) &
-           + s * ( F2MiddleDenominator(7) + s * ( F2MiddleDenominator(8) + s * F2MiddleDenominator(9) ) ) ) ) ) ) )
+      n2 = F2MidNum_1 + t * ( F2MidNum_2 + t * ( F2MidNum_3 &
+           + t * ( F2MidNum_4 + t * ( F2MidNum_5 + t * ( F2MidNum_6 &
+           + t * ( F2MidNum_7 + t * ( F2MidNum_8 + t * F2MidNum_9 ) ) ) ) ) ) )
+      d2 = F2MidDen_1 + s * ( F2MidDen_2 + s * ( F2MidDen_3 &
+           + s * ( F2MidDen_4 + s * ( F2MidDen_5 + s * ( F2MidDen_6 &
+           + s * ( F2MidDen_7 + s * ( F2MidDen_8 + s * F2MidDen_9 ) ) ) ) ) ) )
 
       ! Combine the three strictly positive, bounded O(1e3-1e4) denominators into one division.
       d01   = d0 * d1
@@ -439,15 +486,15 @@ CONTAINS
       ex = EXP( x )
       t  = ex * EXP_TWO_FD
 
-      n0 = F0LowNumerator(1) + t * ( F0LowNumerator(2) + t * ( F0LowNumerator(3) &
-           + t * ( F0LowNumerator(4) + t * F0LowNumerator(5) ) ) )
-      d0 = F0LowDenominator(1) + t * ( F0LowDenominator(2) + t * ( F0LowDenominator(3) &
-           + t * ( F0LowDenominator(4) + t * F0LowDenominator(5) ) ) )
+      n0 = F0LowNum_1 + t * ( F0LowNum_2 + t * ( F0LowNum_3 &
+           + t * ( F0LowNum_4 + t * F0LowNum_5 ) ) )
+      d0 = F0LowDen_1 + t * ( F0LowDen_2 + t * ( F0LowDen_3 &
+           + t * ( F0LowDen_4 + t * F0LowDen_5 ) ) )
 
-      n1 = F1LowNumerator(1) + t * ( F1LowNumerator(2) + t * ( F1LowNumerator(3) &
-           + t * ( F1LowNumerator(4) + t * F1LowNumerator(5) ) ) )
-      d1 = F1LowDenominator(1) + t * ( F1LowDenominator(2) + t * ( F1LowDenominator(3) &
-           + t * ( F1LowDenominator(4) + t * F1LowDenominator(5) ) ) )
+      n1 = F1LowNum_1 + t * ( F1LowNum_2 + t * ( F1LowNum_3 &
+           + t * ( F1LowNum_4 + t * F1LowNum_5 ) ) )
+      d1 = F1LowDen_1 + t * ( F1LowDen_2 + t * ( F1LowDen_3 &
+           + t * ( F1LowDen_4 + t * F1LowDen_5 ) ) )
 
       inv_d = 1.0_DP / ( d0 * d1 )
       F0 = ex * ( 1.0_DP - ex * ( n0 * d1 * inv_d ) )
@@ -456,19 +503,19 @@ CONTAINS
       s = -0.5_DP * x
       t = 1.0_DP - s
 
-      n0 = F0MiddleNumerator(1) + t * ( F0MiddleNumerator(2) + t * ( F0MiddleNumerator(3) &
-           + t * ( F0MiddleNumerator(4) + t * ( F0MiddleNumerator(5) + t * ( F0MiddleNumerator(6) &
-           + t * ( F0MiddleNumerator(7) + t * ( F0MiddleNumerator(8) + t * F0MiddleNumerator(9) ) ) ) ) ) ) )
-      d0 = F0MiddleDenominator(1) + s * ( F0MiddleDenominator(2) + s * ( F0MiddleDenominator(3) &
-           + s * ( F0MiddleDenominator(4) + s * ( F0MiddleDenominator(5) + s * ( F0MiddleDenominator(6) &
-           + s * ( F0MiddleDenominator(7) + s * F0MiddleDenominator(8) ) ) ) ) ) )
+      n0 = F0MidNum_1 + t * ( F0MidNum_2 + t * ( F0MidNum_3 &
+           + t * ( F0MidNum_4 + t * ( F0MidNum_5 + t * ( F0MidNum_6 &
+           + t * ( F0MidNum_7 + t * ( F0MidNum_8 + t * F0MidNum_9 ) ) ) ) ) ) )
+      d0 = F0MidDen_1 + s * ( F0MidDen_2 + s * ( F0MidDen_3 &
+           + s * ( F0MidDen_4 + s * ( F0MidDen_5 + s * ( F0MidDen_6 &
+           + s * ( F0MidDen_7 + s * F0MidDen_8 ) ) ) ) ) )
 
-      n1 = F1MiddleNumerator(1) + t * ( F1MiddleNumerator(2) + t * ( F1MiddleNumerator(3) &
-           + t * ( F1MiddleNumerator(4) + t * ( F1MiddleNumerator(5) + t * ( F1MiddleNumerator(6) &
-           + t * ( F1MiddleNumerator(7) + t * ( F1MiddleNumerator(8) + t * F1MiddleNumerator(9) ) ) ) ) ) ) )
-      d1 = F1MiddleDenominator(1) + s * ( F1MiddleDenominator(2) + s * ( F1MiddleDenominator(3) &
-           + s * ( F1MiddleDenominator(4) + s * ( F1MiddleDenominator(5) + s * ( F1MiddleDenominator(6) &
-           + s * ( F1MiddleDenominator(7) + s * ( F1MiddleDenominator(8) + s * F1MiddleDenominator(9) ) ) ) ) ) ) )
+      n1 = F1MidNum_1 + t * ( F1MidNum_2 + t * ( F1MidNum_3 &
+           + t * ( F1MidNum_4 + t * ( F1MidNum_5 + t * ( F1MidNum_6 &
+           + t * ( F1MidNum_7 + t * ( F1MidNum_8 + t * F1MidNum_9 ) ) ) ) ) ) )
+      d1 = F1MidDen_1 + s * ( F1MidDen_2 + s * ( F1MidDen_3 &
+           + s * ( F1MidDen_4 + s * ( F1MidDen_5 + s * ( F1MidDen_6 &
+           + s * ( F1MidDen_7 + s * ( F1MidDen_8 + s * F1MidDen_9 ) ) ) ) ) ) )
 
       inv_d = 1.0_DP / ( d0 * d1 )
       F0 = n0 * d1 * inv_d
@@ -592,20 +639,20 @@ CONTAINS
         ex = EXP( y(i) )
         t  = ex * EXP_TWO_FD
 
-        n0 = F0LowNumerator(1) + t * ( F0LowNumerator(2) + t * ( F0LowNumerator(3) &
-             + t * ( F0LowNumerator(4) + t * F0LowNumerator(5) ) ) )
-        d0 = F0LowDenominator(1) + t * ( F0LowDenominator(2) + t * ( F0LowDenominator(3) &
-             + t * ( F0LowDenominator(4) + t * F0LowDenominator(5) ) ) )
+        n0 = F0LowNum_1 + t * ( F0LowNum_2 + t * ( F0LowNum_3 &
+             + t * ( F0LowNum_4 + t * F0LowNum_5 ) ) )
+        d0 = F0LowDen_1 + t * ( F0LowDen_2 + t * ( F0LowDen_3 &
+             + t * ( F0LowDen_4 + t * F0LowDen_5 ) ) )
 
-        n1 = F1LowNumerator(1) + t * ( F1LowNumerator(2) + t * ( F1LowNumerator(3) &
-             + t * ( F1LowNumerator(4) + t * F1LowNumerator(5) ) ) )
-        d1 = F1LowDenominator(1) + t * ( F1LowDenominator(2) + t * ( F1LowDenominator(3) &
-             + t * ( F1LowDenominator(4) + t * F1LowDenominator(5) ) ) )
+        n1 = F1LowNum_1 + t * ( F1LowNum_2 + t * ( F1LowNum_3 &
+             + t * ( F1LowNum_4 + t * F1LowNum_5 ) ) )
+        d1 = F1LowDen_1 + t * ( F1LowDen_2 + t * ( F1LowDen_3 &
+             + t * ( F1LowDen_4 + t * F1LowDen_5 ) ) )
 
-        n2 = F2LowNumerator(1) + t * ( F2LowNumerator(2) + t * ( F2LowNumerator(3) &
-             + t * F2LowNumerator(4) ) )
-        d2 = F2LowDenominator(1) + t * ( F2LowDenominator(2) + t * ( F2LowDenominator(3) &
-             + t * F2LowDenominator(4) ) )
+        n2 = F2LowNum_1 + t * ( F2LowNum_2 + t * ( F2LowNum_3 &
+             + t * F2LowNum_4 ) )
+        d2 = F2LowDen_1 + t * ( F2LowDen_2 + t * ( F2LowDen_3 &
+             + t * F2LowDen_4 ) )
 
         d01   = d0 * d1
         inv_d = 1.0_DP / ( d01 * d2 )
@@ -627,20 +674,20 @@ CONTAINS
         ex = EXP( -yi )
         t  = ex * EXP_TWO_FD
 
-        n0 = F0LowNumerator(1) + t * ( F0LowNumerator(2) + t * ( F0LowNumerator(3) &
-             + t * ( F0LowNumerator(4) + t * F0LowNumerator(5) ) ) )
-        d0 = F0LowDenominator(1) + t * ( F0LowDenominator(2) + t * ( F0LowDenominator(3) &
-             + t * ( F0LowDenominator(4) + t * F0LowDenominator(5) ) ) )
+        n0 = F0LowNum_1 + t * ( F0LowNum_2 + t * ( F0LowNum_3 &
+             + t * ( F0LowNum_4 + t * F0LowNum_5 ) ) )
+        d0 = F0LowDen_1 + t * ( F0LowDen_2 + t * ( F0LowDen_3 &
+             + t * ( F0LowDen_4 + t * F0LowDen_5 ) ) )
 
-        n1 = F1LowNumerator(1) + t * ( F1LowNumerator(2) + t * ( F1LowNumerator(3) &
-             + t * ( F1LowNumerator(4) + t * F1LowNumerator(5) ) ) )
-        d1 = F1LowDenominator(1) + t * ( F1LowDenominator(2) + t * ( F1LowDenominator(3) &
-             + t * ( F1LowDenominator(4) + t * F1LowDenominator(5) ) ) )
+        n1 = F1LowNum_1 + t * ( F1LowNum_2 + t * ( F1LowNum_3 &
+             + t * ( F1LowNum_4 + t * F1LowNum_5 ) ) )
+        d1 = F1LowDen_1 + t * ( F1LowDen_2 + t * ( F1LowDen_3 &
+             + t * ( F1LowDen_4 + t * F1LowDen_5 ) ) )
 
-        n2 = F2LowNumerator(1) + t * ( F2LowNumerator(2) + t * ( F2LowNumerator(3) &
-             + t * F2LowNumerator(4) ) )
-        d2 = F2LowDenominator(1) + t * ( F2LowDenominator(2) + t * ( F2LowDenominator(3) &
-             + t * F2LowDenominator(4) ) )
+        n2 = F2LowNum_1 + t * ( F2LowNum_2 + t * ( F2LowNum_3 &
+             + t * F2LowNum_4 ) )
+        d2 = F2LowDen_1 + t * ( F2LowDen_2 + t * ( F2LowDen_3 &
+             + t * F2LowDen_4 ) )
 
         d01   = d0 * d1
         inv_d = 1.0_DP / ( d01 * d2 )
@@ -661,26 +708,26 @@ CONTAINS
         s  = 0.5_DP * ABS( yi )
         t  = 1.0_DP - s
 
-        n0 = F0MiddleNumerator(1) + t * ( F0MiddleNumerator(2) + t * ( F0MiddleNumerator(3) &
-             + t * ( F0MiddleNumerator(4) + t * ( F0MiddleNumerator(5) + t * ( F0MiddleNumerator(6) &
-             + t * ( F0MiddleNumerator(7) + t * ( F0MiddleNumerator(8) + t * F0MiddleNumerator(9) ) ) ) ) ) ) )
-        d0 = F0MiddleDenominator(1) + s * ( F0MiddleDenominator(2) + s * ( F0MiddleDenominator(3) &
-             + s * ( F0MiddleDenominator(4) + s * ( F0MiddleDenominator(5) + s * ( F0MiddleDenominator(6) &
-             + s * ( F0MiddleDenominator(7) + s * F0MiddleDenominator(8) ) ) ) ) ) )
+        n0 = F0MidNum_1 + t * ( F0MidNum_2 + t * ( F0MidNum_3 &
+             + t * ( F0MidNum_4 + t * ( F0MidNum_5 + t * ( F0MidNum_6 &
+             + t * ( F0MidNum_7 + t * ( F0MidNum_8 + t * F0MidNum_9 ) ) ) ) ) ) )
+        d0 = F0MidDen_1 + s * ( F0MidDen_2 + s * ( F0MidDen_3 &
+             + s * ( F0MidDen_4 + s * ( F0MidDen_5 + s * ( F0MidDen_6 &
+             + s * ( F0MidDen_7 + s * F0MidDen_8 ) ) ) ) ) )
 
-        n1 = F1MiddleNumerator(1) + t * ( F1MiddleNumerator(2) + t * ( F1MiddleNumerator(3) &
-             + t * ( F1MiddleNumerator(4) + t * ( F1MiddleNumerator(5) + t * ( F1MiddleNumerator(6) &
-             + t * ( F1MiddleNumerator(7) + t * ( F1MiddleNumerator(8) + t * F1MiddleNumerator(9) ) ) ) ) ) ) )
-        d1 = F1MiddleDenominator(1) + s * ( F1MiddleDenominator(2) + s * ( F1MiddleDenominator(3) &
-             + s * ( F1MiddleDenominator(4) + s * ( F1MiddleDenominator(5) + s * ( F1MiddleDenominator(6) &
-             + s * ( F1MiddleDenominator(7) + s * ( F1MiddleDenominator(8) + s * F1MiddleDenominator(9) ) ) ) ) ) ) )
+        n1 = F1MidNum_1 + t * ( F1MidNum_2 + t * ( F1MidNum_3 &
+             + t * ( F1MidNum_4 + t * ( F1MidNum_5 + t * ( F1MidNum_6 &
+             + t * ( F1MidNum_7 + t * ( F1MidNum_8 + t * F1MidNum_9 ) ) ) ) ) ) )
+        d1 = F1MidDen_1 + s * ( F1MidDen_2 + s * ( F1MidDen_3 &
+             + s * ( F1MidDen_4 + s * ( F1MidDen_5 + s * ( F1MidDen_6 &
+             + s * ( F1MidDen_7 + s * ( F1MidDen_8 + s * F1MidDen_9 ) ) ) ) ) ) )
 
-        n2 = F2MiddleNumerator(1) + t * ( F2MiddleNumerator(2) + t * ( F2MiddleNumerator(3) &
-             + t * ( F2MiddleNumerator(4) + t * ( F2MiddleNumerator(5) + t * ( F2MiddleNumerator(6) &
-             + t * ( F2MiddleNumerator(7) + t * ( F2MiddleNumerator(8) + t * F2MiddleNumerator(9) ) ) ) ) ) ) )
-        d2 = F2MiddleDenominator(1) + s * ( F2MiddleDenominator(2) + s * ( F2MiddleDenominator(3) &
-             + s * ( F2MiddleDenominator(4) + s * ( F2MiddleDenominator(5) + s * ( F2MiddleDenominator(6) &
-             + s * ( F2MiddleDenominator(7) + s * ( F2MiddleDenominator(8) + s * F2MiddleDenominator(9) ) ) ) ) ) ) )
+        n2 = F2MidNum_1 + t * ( F2MidNum_2 + t * ( F2MidNum_3 &
+             + t * ( F2MidNum_4 + t * ( F2MidNum_5 + t * ( F2MidNum_6 &
+             + t * ( F2MidNum_7 + t * ( F2MidNum_8 + t * F2MidNum_9 ) ) ) ) ) ) )
+        d2 = F2MidDen_1 + s * ( F2MidDen_2 + s * ( F2MidDen_3 &
+             + s * ( F2MidDen_4 + s * ( F2MidDen_5 + s * ( F2MidDen_6 &
+             + s * ( F2MidDen_7 + s * ( F2MidDen_8 + s * F2MidDen_9 ) ) ) ) ) ) )
 
         d01   = d0 * d1
         inv_d = 1.0_DP / ( d01 * d2 )
@@ -761,36 +808,36 @@ CONTAINS
             t2  = ex2 * EXP_TWO_FD
             t1  = ex1 * EXP_TWO_FD
 
-            n0 = F0LowNumerator(1) + t2 * ( F0LowNumerator(2) + t2 * ( F0LowNumerator(3) &
-                 + t2 * ( F0LowNumerator(4) + t2 * F0LowNumerator(5) ) ) )
-            d0 = F0LowDenominator(1) + t2 * ( F0LowDenominator(2) + t2 * ( F0LowDenominator(3) &
-                 + t2 * ( F0LowDenominator(4) + t2 * F0LowDenominator(5) ) ) )
-            n1 = F1LowNumerator(1) + t2 * ( F1LowNumerator(2) + t2 * ( F1LowNumerator(3) &
-                 + t2 * ( F1LowNumerator(4) + t2 * F1LowNumerator(5) ) ) )
-            d1 = F1LowDenominator(1) + t2 * ( F1LowDenominator(2) + t2 * ( F1LowDenominator(3) &
-                 + t2 * ( F1LowDenominator(4) + t2 * F1LowDenominator(5) ) ) )
-            n2 = F2LowNumerator(1) + t2 * ( F2LowNumerator(2) + t2 * ( F2LowNumerator(3) &
-                 + t2 * F2LowNumerator(4) ) )
-            d2 = F2LowDenominator(1) + t2 * ( F2LowDenominator(2) + t2 * ( F2LowDenominator(3) &
-                 + t2 * F2LowDenominator(4) ) )
+            n0 = F0LowNum_1 + t2 * ( F0LowNum_2 + t2 * ( F0LowNum_3 &
+                 + t2 * ( F0LowNum_4 + t2 * F0LowNum_5 ) ) )
+            d0 = F0LowDen_1 + t2 * ( F0LowDen_2 + t2 * ( F0LowDen_3 &
+                 + t2 * ( F0LowDen_4 + t2 * F0LowDen_5 ) ) )
+            n1 = F1LowNum_1 + t2 * ( F1LowNum_2 + t2 * ( F1LowNum_3 &
+                 + t2 * ( F1LowNum_4 + t2 * F1LowNum_5 ) ) )
+            d1 = F1LowDen_1 + t2 * ( F1LowDen_2 + t2 * ( F1LowDen_3 &
+                 + t2 * ( F1LowDen_4 + t2 * F1LowDen_5 ) ) )
+            n2 = F2LowNum_1 + t2 * ( F2LowNum_2 + t2 * ( F2LowNum_3 &
+                 + t2 * F2LowNum_4 ) )
+            d2 = F2LowDen_1 + t2 * ( F2LowDen_2 + t2 * ( F2LowDen_3 &
+                 + t2 * F2LowDen_4 ) )
             d01   = d0 * d1
             inv_d = 1.0_DP / ( d01 * d2 )
             f0b = ex2 * ( 1.0_DP - ex2 * ( n0 * ( d1 * d2 ) * inv_d ) )
             f1b = ex2 * ( 1.0_DP - ex2 * ( n1 * ( d0 * d2 ) * inv_d ) )
             f2b = ex2 * ( 2.0_DP - ex2 * ( n2 * d01 * inv_d ) )
 
-            n0 = F0LowNumerator(1) + t1 * ( F0LowNumerator(2) + t1 * ( F0LowNumerator(3) &
-                 + t1 * ( F0LowNumerator(4) + t1 * F0LowNumerator(5) ) ) )
-            d0 = F0LowDenominator(1) + t1 * ( F0LowDenominator(2) + t1 * ( F0LowDenominator(3) &
-                 + t1 * ( F0LowDenominator(4) + t1 * F0LowDenominator(5) ) ) )
-            n1 = F1LowNumerator(1) + t1 * ( F1LowNumerator(2) + t1 * ( F1LowNumerator(3) &
-                 + t1 * ( F1LowNumerator(4) + t1 * F1LowNumerator(5) ) ) )
-            d1 = F1LowDenominator(1) + t1 * ( F1LowDenominator(2) + t1 * ( F1LowDenominator(3) &
-                 + t1 * ( F1LowDenominator(4) + t1 * F1LowDenominator(5) ) ) )
-            n2 = F2LowNumerator(1) + t1 * ( F2LowNumerator(2) + t1 * ( F2LowNumerator(3) &
-                 + t1 * F2LowNumerator(4) ) )
-            d2 = F2LowDenominator(1) + t1 * ( F2LowDenominator(2) + t1 * ( F2LowDenominator(3) &
-                 + t1 * F2LowDenominator(4) ) )
+            n0 = F0LowNum_1 + t1 * ( F0LowNum_2 + t1 * ( F0LowNum_3 &
+                 + t1 * ( F0LowNum_4 + t1 * F0LowNum_5 ) ) )
+            d0 = F0LowDen_1 + t1 * ( F0LowDen_2 + t1 * ( F0LowDen_3 &
+                 + t1 * ( F0LowDen_4 + t1 * F0LowDen_5 ) ) )
+            n1 = F1LowNum_1 + t1 * ( F1LowNum_2 + t1 * ( F1LowNum_3 &
+                 + t1 * ( F1LowNum_4 + t1 * F1LowNum_5 ) ) )
+            d1 = F1LowDen_1 + t1 * ( F1LowDen_2 + t1 * ( F1LowDen_3 &
+                 + t1 * ( F1LowDen_4 + t1 * F1LowDen_5 ) ) )
+            n2 = F2LowNum_1 + t1 * ( F2LowNum_2 + t1 * ( F2LowNum_3 &
+                 + t1 * F2LowNum_4 ) )
+            d2 = F2LowDen_1 + t1 * ( F2LowDen_2 + t1 * ( F2LowDen_3 &
+                 + t1 * F2LowDen_4 ) )
             d01   = d0 * d1
             inv_d = 1.0_DP / ( d01 * d2 )
             f0a = ex1 * ( 1.0_DP - ex1 * ( n0 * ( d1 * d2 ) * inv_d ) )
@@ -811,18 +858,18 @@ CONTAINS
             ex2 = EXP( y2(i) )
             ex1 = ex2 * ex_mabsxi
             t2  = ex2 * EXP_TWO_FD
-            n0 = F0LowNumerator(1) + t2 * ( F0LowNumerator(2) + t2 * ( F0LowNumerator(3) &
-                 + t2 * ( F0LowNumerator(4) + t2 * F0LowNumerator(5) ) ) )
-            d0 = F0LowDenominator(1) + t2 * ( F0LowDenominator(2) + t2 * ( F0LowDenominator(3) &
-                 + t2 * ( F0LowDenominator(4) + t2 * F0LowDenominator(5) ) ) )
-            n1 = F1LowNumerator(1) + t2 * ( F1LowNumerator(2) + t2 * ( F1LowNumerator(3) &
-                 + t2 * ( F1LowNumerator(4) + t2 * F1LowNumerator(5) ) ) )
-            d1 = F1LowDenominator(1) + t2 * ( F1LowDenominator(2) + t2 * ( F1LowDenominator(3) &
-                 + t2 * ( F1LowDenominator(4) + t2 * F1LowDenominator(5) ) ) )
-            n2 = F2LowNumerator(1) + t2 * ( F2LowNumerator(2) + t2 * ( F2LowNumerator(3) &
-                 + t2 * F2LowNumerator(4) ) )
-            d2 = F2LowDenominator(1) + t2 * ( F2LowDenominator(2) + t2 * ( F2LowDenominator(3) &
-                 + t2 * F2LowDenominator(4) ) )
+            n0 = F0LowNum_1 + t2 * ( F0LowNum_2 + t2 * ( F0LowNum_3 &
+                 + t2 * ( F0LowNum_4 + t2 * F0LowNum_5 ) ) )
+            d0 = F0LowDen_1 + t2 * ( F0LowDen_2 + t2 * ( F0LowDen_3 &
+                 + t2 * ( F0LowDen_4 + t2 * F0LowDen_5 ) ) )
+            n1 = F1LowNum_1 + t2 * ( F1LowNum_2 + t2 * ( F1LowNum_3 &
+                 + t2 * ( F1LowNum_4 + t2 * F1LowNum_5 ) ) )
+            d1 = F1LowDen_1 + t2 * ( F1LowDen_2 + t2 * ( F1LowDen_3 &
+                 + t2 * ( F1LowDen_4 + t2 * F1LowDen_5 ) ) )
+            n2 = F2LowNum_1 + t2 * ( F2LowNum_2 + t2 * ( F2LowNum_3 &
+                 + t2 * F2LowNum_4 ) )
+            d2 = F2LowDen_1 + t2 * ( F2LowDen_2 + t2 * ( F2LowDen_3 &
+                 + t2 * F2LowDen_4 ) )
             d01   = d0 * d1
             inv_d = 1.0_DP / ( d01 * d2 )
             dF0(i) = ex2 * ( 1.0_DP - ex2 * ( n0 * ( d1 * d2 ) * inv_d ) ) - ex1
@@ -843,36 +890,36 @@ CONTAINS
             t1  = ex1 * EXP_TWO_FD
             t2  = ex2 * EXP_TWO_FD
 
-            n0 = F0LowNumerator(1) + t1 * ( F0LowNumerator(2) + t1 * ( F0LowNumerator(3) &
-                 + t1 * ( F0LowNumerator(4) + t1 * F0LowNumerator(5) ) ) )
-            d0 = F0LowDenominator(1) + t1 * ( F0LowDenominator(2) + t1 * ( F0LowDenominator(3) &
-                 + t1 * ( F0LowDenominator(4) + t1 * F0LowDenominator(5) ) ) )
-            n1 = F1LowNumerator(1) + t1 * ( F1LowNumerator(2) + t1 * ( F1LowNumerator(3) &
-                 + t1 * ( F1LowNumerator(4) + t1 * F1LowNumerator(5) ) ) )
-            d1 = F1LowDenominator(1) + t1 * ( F1LowDenominator(2) + t1 * ( F1LowDenominator(3) &
-                 + t1 * ( F1LowDenominator(4) + t1 * F1LowDenominator(5) ) ) )
-            n2 = F2LowNumerator(1) + t1 * ( F2LowNumerator(2) + t1 * ( F2LowNumerator(3) &
-                 + t1 * F2LowNumerator(4) ) )
-            d2 = F2LowDenominator(1) + t1 * ( F2LowDenominator(2) + t1 * ( F2LowDenominator(3) &
-                 + t1 * F2LowDenominator(4) ) )
+            n0 = F0LowNum_1 + t1 * ( F0LowNum_2 + t1 * ( F0LowNum_3 &
+                 + t1 * ( F0LowNum_4 + t1 * F0LowNum_5 ) ) )
+            d0 = F0LowDen_1 + t1 * ( F0LowDen_2 + t1 * ( F0LowDen_3 &
+                 + t1 * ( F0LowDen_4 + t1 * F0LowDen_5 ) ) )
+            n1 = F1LowNum_1 + t1 * ( F1LowNum_2 + t1 * ( F1LowNum_3 &
+                 + t1 * ( F1LowNum_4 + t1 * F1LowNum_5 ) ) )
+            d1 = F1LowDen_1 + t1 * ( F1LowDen_2 + t1 * ( F1LowDen_3 &
+                 + t1 * ( F1LowDen_4 + t1 * F1LowDen_5 ) ) )
+            n2 = F2LowNum_1 + t1 * ( F2LowNum_2 + t1 * ( F2LowNum_3 &
+                 + t1 * F2LowNum_4 ) )
+            d2 = F2LowDen_1 + t1 * ( F2LowDen_2 + t1 * ( F2LowDen_3 &
+                 + t1 * F2LowDen_4 ) )
             d01   = d0 * d1
             inv_d = 1.0_DP / ( d01 * d2 )
             f0a = ex1 * ( 1.0_DP - ex1 * ( n0 * ( d1 * d2 ) * inv_d ) )
             f1a = ex1 * ( 1.0_DP - ex1 * ( n1 * ( d0 * d2 ) * inv_d ) )
             f2a = ex1 * ( 2.0_DP - ex1 * ( n2 * d01 * inv_d ) )
 
-            n0 = F0LowNumerator(1) + t2 * ( F0LowNumerator(2) + t2 * ( F0LowNumerator(3) &
-                 + t2 * ( F0LowNumerator(4) + t2 * F0LowNumerator(5) ) ) )
-            d0 = F0LowDenominator(1) + t2 * ( F0LowDenominator(2) + t2 * ( F0LowDenominator(3) &
-                 + t2 * ( F0LowDenominator(4) + t2 * F0LowDenominator(5) ) ) )
-            n1 = F1LowNumerator(1) + t2 * ( F1LowNumerator(2) + t2 * ( F1LowNumerator(3) &
-                 + t2 * ( F1LowNumerator(4) + t2 * F1LowNumerator(5) ) ) )
-            d1 = F1LowDenominator(1) + t2 * ( F1LowDenominator(2) + t2 * ( F1LowDenominator(3) &
-                 + t2 * ( F1LowDenominator(4) + t2 * F1LowDenominator(5) ) ) )
-            n2 = F2LowNumerator(1) + t2 * ( F2LowNumerator(2) + t2 * ( F2LowNumerator(3) &
-                 + t2 * F2LowNumerator(4) ) )
-            d2 = F2LowDenominator(1) + t2 * ( F2LowDenominator(2) + t2 * ( F2LowDenominator(3) &
-                 + t2 * F2LowDenominator(4) ) )
+            n0 = F0LowNum_1 + t2 * ( F0LowNum_2 + t2 * ( F0LowNum_3 &
+                 + t2 * ( F0LowNum_4 + t2 * F0LowNum_5 ) ) )
+            d0 = F0LowDen_1 + t2 * ( F0LowDen_2 + t2 * ( F0LowDen_3 &
+                 + t2 * ( F0LowDen_4 + t2 * F0LowDen_5 ) ) )
+            n1 = F1LowNum_1 + t2 * ( F1LowNum_2 + t2 * ( F1LowNum_3 &
+                 + t2 * ( F1LowNum_4 + t2 * F1LowNum_5 ) ) )
+            d1 = F1LowDen_1 + t2 * ( F1LowDen_2 + t2 * ( F1LowDen_3 &
+                 + t2 * ( F1LowDen_4 + t2 * F1LowDen_5 ) ) )
+            n2 = F2LowNum_1 + t2 * ( F2LowNum_2 + t2 * ( F2LowNum_3 &
+                 + t2 * F2LowNum_4 ) )
+            d2 = F2LowDen_1 + t2 * ( F2LowDen_2 + t2 * ( F2LowDen_3 &
+                 + t2 * F2LowDen_4 ) )
             d01   = d0 * d1
             inv_d = 1.0_DP / ( d01 * d2 )
             f0b = ex2 * ( 1.0_DP - ex2 * ( n0 * ( d1 * d2 ) * inv_d ) )
@@ -893,18 +940,18 @@ CONTAINS
             ex1 = EXP( y1(i) )
             ex2 = ex1 * ex_mabsxi
             t1  = ex1 * EXP_TWO_FD
-            n0 = F0LowNumerator(1) + t1 * ( F0LowNumerator(2) + t1 * ( F0LowNumerator(3) &
-                 + t1 * ( F0LowNumerator(4) + t1 * F0LowNumerator(5) ) ) )
-            d0 = F0LowDenominator(1) + t1 * ( F0LowDenominator(2) + t1 * ( F0LowDenominator(3) &
-                 + t1 * ( F0LowDenominator(4) + t1 * F0LowDenominator(5) ) ) )
-            n1 = F1LowNumerator(1) + t1 * ( F1LowNumerator(2) + t1 * ( F1LowNumerator(3) &
-                 + t1 * ( F1LowNumerator(4) + t1 * F1LowNumerator(5) ) ) )
-            d1 = F1LowDenominator(1) + t1 * ( F1LowDenominator(2) + t1 * ( F1LowDenominator(3) &
-                 + t1 * ( F1LowDenominator(4) + t1 * F1LowDenominator(5) ) ) )
-            n2 = F2LowNumerator(1) + t1 * ( F2LowNumerator(2) + t1 * ( F2LowNumerator(3) &
-                 + t1 * F2LowNumerator(4) ) )
-            d2 = F2LowDenominator(1) + t1 * ( F2LowDenominator(2) + t1 * ( F2LowDenominator(3) &
-                 + t1 * F2LowDenominator(4) ) )
+            n0 = F0LowNum_1 + t1 * ( F0LowNum_2 + t1 * ( F0LowNum_3 &
+                 + t1 * ( F0LowNum_4 + t1 * F0LowNum_5 ) ) )
+            d0 = F0LowDen_1 + t1 * ( F0LowDen_2 + t1 * ( F0LowDen_3 &
+                 + t1 * ( F0LowDen_4 + t1 * F0LowDen_5 ) ) )
+            n1 = F1LowNum_1 + t1 * ( F1LowNum_2 + t1 * ( F1LowNum_3 &
+                 + t1 * ( F1LowNum_4 + t1 * F1LowNum_5 ) ) )
+            d1 = F1LowDen_1 + t1 * ( F1LowDen_2 + t1 * ( F1LowDen_3 &
+                 + t1 * ( F1LowDen_4 + t1 * F1LowDen_5 ) ) )
+            n2 = F2LowNum_1 + t1 * ( F2LowNum_2 + t1 * ( F2LowNum_3 &
+                 + t1 * F2LowNum_4 ) )
+            d2 = F2LowDen_1 + t1 * ( F2LowDen_2 + t1 * ( F2LowDen_3 &
+                 + t1 * F2LowDen_4 ) )
             d01   = d0 * d1
             inv_d = 1.0_DP / ( d01 * d2 )
             dF0(i) = ex2 - ex1 * ( 1.0_DP - ex1 * ( n0 * ( d1 * d2 ) * inv_d ) )
@@ -934,36 +981,36 @@ CONTAINS
         t1 = ex1 * EXP_TWO_FD
         t2 = ex2 * EXP_TWO_FD
 
-        n0 = F0LowNumerator(1) + t1 * ( F0LowNumerator(2) + t1 * ( F0LowNumerator(3) &
-             + t1 * ( F0LowNumerator(4) + t1 * F0LowNumerator(5) ) ) )
-        d0 = F0LowDenominator(1) + t1 * ( F0LowDenominator(2) + t1 * ( F0LowDenominator(3) &
-             + t1 * ( F0LowDenominator(4) + t1 * F0LowDenominator(5) ) ) )
-        n1 = F1LowNumerator(1) + t1 * ( F1LowNumerator(2) + t1 * ( F1LowNumerator(3) &
-             + t1 * ( F1LowNumerator(4) + t1 * F1LowNumerator(5) ) ) )
-        d1 = F1LowDenominator(1) + t1 * ( F1LowDenominator(2) + t1 * ( F1LowDenominator(3) &
-             + t1 * ( F1LowDenominator(4) + t1 * F1LowDenominator(5) ) ) )
-        n2 = F2LowNumerator(1) + t1 * ( F2LowNumerator(2) + t1 * ( F2LowNumerator(3) &
-             + t1 * F2LowNumerator(4) ) )
-        d2 = F2LowDenominator(1) + t1 * ( F2LowDenominator(2) + t1 * ( F2LowDenominator(3) &
-             + t1 * F2LowDenominator(4) ) )
+        n0 = F0LowNum_1 + t1 * ( F0LowNum_2 + t1 * ( F0LowNum_3 &
+             + t1 * ( F0LowNum_4 + t1 * F0LowNum_5 ) ) )
+        d0 = F0LowDen_1 + t1 * ( F0LowDen_2 + t1 * ( F0LowDen_3 &
+             + t1 * ( F0LowDen_4 + t1 * F0LowDen_5 ) ) )
+        n1 = F1LowNum_1 + t1 * ( F1LowNum_2 + t1 * ( F1LowNum_3 &
+             + t1 * ( F1LowNum_4 + t1 * F1LowNum_5 ) ) )
+        d1 = F1LowDen_1 + t1 * ( F1LowDen_2 + t1 * ( F1LowDen_3 &
+             + t1 * ( F1LowDen_4 + t1 * F1LowDen_5 ) ) )
+        n2 = F2LowNum_1 + t1 * ( F2LowNum_2 + t1 * ( F2LowNum_3 &
+             + t1 * F2LowNum_4 ) )
+        d2 = F2LowDen_1 + t1 * ( F2LowDen_2 + t1 * ( F2LowDen_3 &
+             + t1 * F2LowDen_4 ) )
         d01   = d0 * d1
         inv_d = 1.0_DP / ( d01 * d2 )
         f0a = ex1 * ( 1.0_DP - ex1 * ( n0 * ( d1 * d2 ) * inv_d ) )
         f1a = ex1 * ( 1.0_DP - ex1 * ( n1 * ( d0 * d2 ) * inv_d ) )
         f2a = ex1 * ( 2.0_DP - ex1 * ( n2 * d01 * inv_d ) )
 
-        n0 = F0LowNumerator(1) + t2 * ( F0LowNumerator(2) + t2 * ( F0LowNumerator(3) &
-             + t2 * ( F0LowNumerator(4) + t2 * F0LowNumerator(5) ) ) )
-        d0 = F0LowDenominator(1) + t2 * ( F0LowDenominator(2) + t2 * ( F0LowDenominator(3) &
-             + t2 * ( F0LowDenominator(4) + t2 * F0LowDenominator(5) ) ) )
-        n1 = F1LowNumerator(1) + t2 * ( F1LowNumerator(2) + t2 * ( F1LowNumerator(3) &
-             + t2 * ( F1LowNumerator(4) + t2 * F1LowNumerator(5) ) ) )
-        d1 = F1LowDenominator(1) + t2 * ( F1LowDenominator(2) + t2 * ( F1LowDenominator(3) &
-             + t2 * ( F1LowDenominator(4) + t2 * F1LowDenominator(5) ) ) )
-        n2 = F2LowNumerator(1) + t2 * ( F2LowNumerator(2) + t2 * ( F2LowNumerator(3) &
-             + t2 * F2LowNumerator(4) ) )
-        d2 = F2LowDenominator(1) + t2 * ( F2LowDenominator(2) + t2 * ( F2LowDenominator(3) &
-             + t2 * F2LowDenominator(4) ) )
+        n0 = F0LowNum_1 + t2 * ( F0LowNum_2 + t2 * ( F0LowNum_3 &
+             + t2 * ( F0LowNum_4 + t2 * F0LowNum_5 ) ) )
+        d0 = F0LowDen_1 + t2 * ( F0LowDen_2 + t2 * ( F0LowDen_3 &
+             + t2 * ( F0LowDen_4 + t2 * F0LowDen_5 ) ) )
+        n1 = F1LowNum_1 + t2 * ( F1LowNum_2 + t2 * ( F1LowNum_3 &
+             + t2 * ( F1LowNum_4 + t2 * F1LowNum_5 ) ) )
+        d1 = F1LowDen_1 + t2 * ( F1LowDen_2 + t2 * ( F1LowDen_3 &
+             + t2 * ( F1LowDen_4 + t2 * F1LowDen_5 ) ) )
+        n2 = F2LowNum_1 + t2 * ( F2LowNum_2 + t2 * ( F2LowNum_3 &
+             + t2 * F2LowNum_4 ) )
+        d2 = F2LowDen_1 + t2 * ( F2LowDen_2 + t2 * ( F2LowDen_3 &
+             + t2 * F2LowDen_4 ) )
         d01   = d0 * d1
         inv_d = 1.0_DP / ( d01 * d2 )
         f0b = ex2 * ( 1.0_DP - ex2 * ( n0 * ( d1 * d2 ) * inv_d ) )
@@ -1004,18 +1051,18 @@ CONTAINS
             f2a = 2.0_DP * ex1
           ELSE
             t1 = ex1 * EXP_TWO_FD
-            n0 = F0LowNumerator(1) + t1 * ( F0LowNumerator(2) + t1 * ( F0LowNumerator(3) &
-                 + t1 * ( F0LowNumerator(4) + t1 * F0LowNumerator(5) ) ) )
-            d0 = F0LowDenominator(1) + t1 * ( F0LowDenominator(2) + t1 * ( F0LowDenominator(3) &
-                 + t1 * ( F0LowDenominator(4) + t1 * F0LowDenominator(5) ) ) )
-            n1 = F1LowNumerator(1) + t1 * ( F1LowNumerator(2) + t1 * ( F1LowNumerator(3) &
-                 + t1 * ( F1LowNumerator(4) + t1 * F1LowNumerator(5) ) ) )
-            d1 = F1LowDenominator(1) + t1 * ( F1LowDenominator(2) + t1 * ( F1LowDenominator(3) &
-                 + t1 * ( F1LowDenominator(4) + t1 * F1LowDenominator(5) ) ) )
-            n2 = F2LowNumerator(1) + t1 * ( F2LowNumerator(2) + t1 * ( F2LowNumerator(3) &
-                 + t1 * F2LowNumerator(4) ) )
-            d2 = F2LowDenominator(1) + t1 * ( F2LowDenominator(2) + t1 * ( F2LowDenominator(3) &
-                 + t1 * F2LowDenominator(4) ) )
+            n0 = F0LowNum_1 + t1 * ( F0LowNum_2 + t1 * ( F0LowNum_3 &
+                 + t1 * ( F0LowNum_4 + t1 * F0LowNum_5 ) ) )
+            d0 = F0LowDen_1 + t1 * ( F0LowDen_2 + t1 * ( F0LowDen_3 &
+                 + t1 * ( F0LowDen_4 + t1 * F0LowDen_5 ) ) )
+            n1 = F1LowNum_1 + t1 * ( F1LowNum_2 + t1 * ( F1LowNum_3 &
+                 + t1 * ( F1LowNum_4 + t1 * F1LowNum_5 ) ) )
+            d1 = F1LowDen_1 + t1 * ( F1LowDen_2 + t1 * ( F1LowDen_3 &
+                 + t1 * ( F1LowDen_4 + t1 * F1LowDen_5 ) ) )
+            n2 = F2LowNum_1 + t1 * ( F2LowNum_2 + t1 * ( F2LowNum_3 &
+                 + t1 * F2LowNum_4 ) )
+            d2 = F2LowDen_1 + t1 * ( F2LowDen_2 + t1 * ( F2LowDen_3 &
+                 + t1 * F2LowDen_4 ) )
             d01   = d0 * d1
             inv_d = 1.0_DP / ( d01 * d2 )
             f0a = ex1 * ( 1.0_DP - ex1 * ( n0 * ( d1 * d2 ) * inv_d ) )
@@ -1028,18 +1075,18 @@ CONTAINS
             f2b = 2.0_DP * ex2
           ELSE
             t2 = ex2 * EXP_TWO_FD
-            n0 = F0LowNumerator(1) + t2 * ( F0LowNumerator(2) + t2 * ( F0LowNumerator(3) &
-                 + t2 * ( F0LowNumerator(4) + t2 * F0LowNumerator(5) ) ) )
-            d0 = F0LowDenominator(1) + t2 * ( F0LowDenominator(2) + t2 * ( F0LowDenominator(3) &
-                 + t2 * ( F0LowDenominator(4) + t2 * F0LowDenominator(5) ) ) )
-            n1 = F1LowNumerator(1) + t2 * ( F1LowNumerator(2) + t2 * ( F1LowNumerator(3) &
-                 + t2 * ( F1LowNumerator(4) + t2 * F1LowNumerator(5) ) ) )
-            d1 = F1LowDenominator(1) + t2 * ( F1LowDenominator(2) + t2 * ( F1LowDenominator(3) &
-                 + t2 * ( F1LowDenominator(4) + t2 * F1LowDenominator(5) ) ) )
-            n2 = F2LowNumerator(1) + t2 * ( F2LowNumerator(2) + t2 * ( F2LowNumerator(3) &
-                 + t2 * F2LowNumerator(4) ) )
-            d2 = F2LowDenominator(1) + t2 * ( F2LowDenominator(2) + t2 * ( F2LowDenominator(3) &
-                 + t2 * F2LowDenominator(4) ) )
+            n0 = F0LowNum_1 + t2 * ( F0LowNum_2 + t2 * ( F0LowNum_3 &
+                 + t2 * ( F0LowNum_4 + t2 * F0LowNum_5 ) ) )
+            d0 = F0LowDen_1 + t2 * ( F0LowDen_2 + t2 * ( F0LowDen_3 &
+                 + t2 * ( F0LowDen_4 + t2 * F0LowDen_5 ) ) )
+            n1 = F1LowNum_1 + t2 * ( F1LowNum_2 + t2 * ( F1LowNum_3 &
+                 + t2 * ( F1LowNum_4 + t2 * F1LowNum_5 ) ) )
+            d1 = F1LowDen_1 + t2 * ( F1LowDen_2 + t2 * ( F1LowDen_3 &
+                 + t2 * ( F1LowDen_4 + t2 * F1LowDen_5 ) ) )
+            n2 = F2LowNum_1 + t2 * ( F2LowNum_2 + t2 * ( F2LowNum_3 &
+                 + t2 * F2LowNum_4 ) )
+            d2 = F2LowDen_1 + t2 * ( F2LowDen_2 + t2 * ( F2LowDen_3 &
+                 + t2 * F2LowDen_4 ) )
             d01   = d0 * d1
             inv_d = 1.0_DP / ( d01 * d2 )
             f0b = ex2 * ( 1.0_DP - ex2 * ( n0 * ( d1 * d2 ) * inv_d ) )
@@ -1059,18 +1106,18 @@ CONTAINS
           ex1 = ex2 * ex_mabsxi
         END IF
         t1 = ex1 * EXP_TWO_FD
-        n0 = F0LowNumerator(1) + t1 * ( F0LowNumerator(2) + t1 * ( F0LowNumerator(3) &
-             + t1 * ( F0LowNumerator(4) + t1 * F0LowNumerator(5) ) ) )
-        d0 = F0LowDenominator(1) + t1 * ( F0LowDenominator(2) + t1 * ( F0LowDenominator(3) &
-             + t1 * ( F0LowDenominator(4) + t1 * F0LowDenominator(5) ) ) )
-        n1 = F1LowNumerator(1) + t1 * ( F1LowNumerator(2) + t1 * ( F1LowNumerator(3) &
-             + t1 * ( F1LowNumerator(4) + t1 * F1LowNumerator(5) ) ) )
-        d1 = F1LowDenominator(1) + t1 * ( F1LowDenominator(2) + t1 * ( F1LowDenominator(3) &
-             + t1 * ( F1LowDenominator(4) + t1 * F1LowDenominator(5) ) ) )
-        n2 = F2LowNumerator(1) + t1 * ( F2LowNumerator(2) + t1 * ( F2LowNumerator(3) &
-             + t1 * F2LowNumerator(4) ) )
-        d2 = F2LowDenominator(1) + t1 * ( F2LowDenominator(2) + t1 * ( F2LowDenominator(3) &
-             + t1 * F2LowDenominator(4) ) )
+        n0 = F0LowNum_1 + t1 * ( F0LowNum_2 + t1 * ( F0LowNum_3 &
+             + t1 * ( F0LowNum_4 + t1 * F0LowNum_5 ) ) )
+        d0 = F0LowDen_1 + t1 * ( F0LowDen_2 + t1 * ( F0LowDen_3 &
+             + t1 * ( F0LowDen_4 + t1 * F0LowDen_5 ) ) )
+        n1 = F1LowNum_1 + t1 * ( F1LowNum_2 + t1 * ( F1LowNum_3 &
+             + t1 * ( F1LowNum_4 + t1 * F1LowNum_5 ) ) )
+        d1 = F1LowDen_1 + t1 * ( F1LowDen_2 + t1 * ( F1LowDen_3 &
+             + t1 * ( F1LowDen_4 + t1 * F1LowDen_5 ) ) )
+        n2 = F2LowNum_1 + t1 * ( F2LowNum_2 + t1 * ( F2LowNum_3 &
+             + t1 * F2LowNum_4 ) )
+        d2 = F2LowDen_1 + t1 * ( F2LowDen_2 + t1 * ( F2LowDen_3 &
+             + t1 * F2LowDen_4 ) )
         d01   = d0 * d1
         inv_d = 1.0_DP / ( d01 * d2 )
         f0a = ex1 * ( 1.0_DP - ex1 * ( n0 * ( d1 * d2 ) * inv_d ) )
@@ -1078,18 +1125,18 @@ CONTAINS
         f2a = ex1 * ( 2.0_DP - ex1 * ( n2 * d01 * inv_d ) )
 
         t2 = ex2 * EXP_TWO_FD
-        n0 = F0LowNumerator(1) + t2 * ( F0LowNumerator(2) + t2 * ( F0LowNumerator(3) &
-             + t2 * ( F0LowNumerator(4) + t2 * F0LowNumerator(5) ) ) )
-        d0 = F0LowDenominator(1) + t2 * ( F0LowDenominator(2) + t2 * ( F0LowDenominator(3) &
-             + t2 * ( F0LowDenominator(4) + t2 * F0LowDenominator(5) ) ) )
-        n1 = F1LowNumerator(1) + t2 * ( F1LowNumerator(2) + t2 * ( F1LowNumerator(3) &
-             + t2 * ( F1LowNumerator(4) + t2 * F1LowNumerator(5) ) ) )
-        d1 = F1LowDenominator(1) + t2 * ( F1LowDenominator(2) + t2 * ( F1LowDenominator(3) &
-             + t2 * ( F1LowDenominator(4) + t2 * F1LowDenominator(5) ) ) )
-        n2 = F2LowNumerator(1) + t2 * ( F2LowNumerator(2) + t2 * ( F2LowNumerator(3) &
-             + t2 * F2LowNumerator(4) ) )
-        d2 = F2LowDenominator(1) + t2 * ( F2LowDenominator(2) + t2 * ( F2LowDenominator(3) &
-             + t2 * F2LowDenominator(4) ) )
+        n0 = F0LowNum_1 + t2 * ( F0LowNum_2 + t2 * ( F0LowNum_3 &
+             + t2 * ( F0LowNum_4 + t2 * F0LowNum_5 ) ) )
+        d0 = F0LowDen_1 + t2 * ( F0LowDen_2 + t2 * ( F0LowDen_3 &
+             + t2 * ( F0LowDen_4 + t2 * F0LowDen_5 ) ) )
+        n1 = F1LowNum_1 + t2 * ( F1LowNum_2 + t2 * ( F1LowNum_3 &
+             + t2 * ( F1LowNum_4 + t2 * F1LowNum_5 ) ) )
+        d1 = F1LowDen_1 + t2 * ( F1LowDen_2 + t2 * ( F1LowDen_3 &
+             + t2 * ( F1LowDen_4 + t2 * F1LowDen_5 ) ) )
+        n2 = F2LowNum_1 + t2 * ( F2LowNum_2 + t2 * ( F2LowNum_3 &
+             + t2 * F2LowNum_4 ) )
+        d2 = F2LowDen_1 + t2 * ( F2LowDen_2 + t2 * ( F2LowDen_3 &
+             + t2 * F2LowDen_4 ) )
         d01   = d0 * d1
         inv_d = 1.0_DP / ( d01 * d2 )
         f0b = ex2 * ( 1.0_DP - ex2 * ( n0 * ( d1 * d2 ) * inv_d ) )

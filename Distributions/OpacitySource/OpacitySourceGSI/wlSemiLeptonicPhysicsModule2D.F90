@@ -90,12 +90,6 @@ MODULE wlSemiLeptonicPhysicsModule2D
   REAL(DP), PARAMETER :: Inv5       = 1.0_DP / 5.0_DP
   REAL(DP), PARAMETER :: Inv7       = 1.0_DP / 7.0_DP
   REAL(DP), PARAMETER :: Inv9       = 1.0_DP / 9.0_DP
-  REAL(DP), PARAMETER :: InvOdd(25) = [ &
-    1.0_DP /  1.0_DP, 1.0_DP /  3.0_DP, 1.0_DP /  5.0_DP, 1.0_DP /  7.0_DP, 1.0_DP /  9.0_DP, &
-    1.0_DP / 11.0_DP, 1.0_DP / 13.0_DP, 1.0_DP / 15.0_DP, 1.0_DP / 17.0_DP, 1.0_DP / 19.0_DP, &
-    1.0_DP / 21.0_DP, 1.0_DP / 23.0_DP, 1.0_DP / 25.0_DP, 1.0_DP / 27.0_DP, 1.0_DP / 29.0_DP, &
-    1.0_DP / 31.0_DP, 1.0_DP / 33.0_DP, 1.0_DP / 35.0_DP, 1.0_DP / 37.0_DP, 1.0_DP / 39.0_DP, &
-    1.0_DP / 41.0_DP, 1.0_DP / 43.0_DP, 1.0_DP / 45.0_DP, 1.0_DP / 47.0_DP, 1.0_DP / 49.0_DP ]
 
   ! Per-call amplitude coefficients (depend on reaction/thermo state only,
   ! not on the quadrature node); filled once per call by Calc_AmpCoeffs.
@@ -1130,8 +1124,8 @@ PURE SUBROUTINE Calc_PseudoscalarMoments( A, B, Z, Moments, Valid, InvAB_Option,
     Ratio = -Z * InvA2
     DO K = 0, 20
       KPlus1 = REAL(K + 1, DP)
-      V1 = Power * C1 * InvOdd(K + 1)
-      V3 = Power * C3 * InvOdd(K + 2)
+      V1 = Power * C1 / REAL(2 * K + 1, DP)
+      V3 = Power * C3 / REAL(2 * K + 3, DP)
       S1 = S1 + V1
       S3 = S3 + V3
       T1 = T1 + KPlus1 * V1
@@ -1177,9 +1171,9 @@ PURE SUBROUTINE Calc_PseudoscalarMoments( A, B, Z, Moments, Valid, InvAB_Option,
     Ratio = -B2 * InvZ
     DO K = 0, 20
       KPlus1 = REAL(K + 1, DP)
-      V1 = Power * C1 * InvOdd(K + 1)
-      V3 = Power * C3 * InvOdd(K + 2)
-      V5 = Power * C5 * InvOdd(K + 3)
+      V1 = Power * C1 / REAL(2 * K + 1, DP)
+      V3 = Power * C3 / REAL(2 * K + 3, DP)
+      V5 = Power * C5 / REAL(2 * K + 5, DP)
       S1 = S1 + V1
       S3 = S3 + V3
       IF( NeedM3 ) S5 = S5 + V5
