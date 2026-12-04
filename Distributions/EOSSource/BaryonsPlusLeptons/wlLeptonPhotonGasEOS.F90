@@ -589,7 +589,8 @@ CONTAINS
         Error_Option = 2
         RETURN
       END IF
-      WRITE(*,*) 'Something is negative, and it should not be' 
+#if !defined(WEAKLIB_OMP_OL) && !defined(WEAKLIB_OACC)
+      WRITE(*,*) 'Something is negative, and it should not be'
       WRITE(*,*) LeptonGasState % rho, LeptonGasState % T, LeptonGasState % yL
       WRITE(*,*) den, temp, yL
       WRITE(*,*) LeptonGasState % p  , LeptonGasState % e, LeptonGasState % s
@@ -601,7 +602,6 @@ CONTAINS
       WRITE(*,*) HelmState % pele  , HelmState % eele, HelmState % sele
       WRITE(*,*) iat, jat, df_d, -df_t, yL
       WRITE(*,*) HelmTable % nPointsDen, HelmTable % nPointsTemp
-#if !defined(WEAKLIB_OMP_OL) && !defined(WEAKLIB_OACC)
       BLOCK
         USE MPI, ONLY: MPI_Abort, MPI_COMM_WORLD
         INTEGER :: AbortStatus

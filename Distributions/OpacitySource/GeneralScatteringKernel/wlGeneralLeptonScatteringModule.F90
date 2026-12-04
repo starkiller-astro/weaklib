@@ -74,7 +74,11 @@ MODULE wlGeneralLeptonScatteringModule
   USE wlFukushimaFermiDiracIntegralsModule, ONLY: &
     F0z_Fukushima, &
     F1z_Fukushima, &
-    F2z_Fukushima
+    F2z_Fukushima, &
+    F012z_Fukushima, &
+    F01z_Fukushima, &
+    F012z_Pair_Fukushima, &
+    F012z_Pair_Row_Fukushima
 
   USE, INTRINSIC :: iso_c_binding, ONLY: c_double
 
@@ -219,7 +223,9 @@ MODULE wlGeneralLeptonScatteringModule
   PUBLIC :: InverseMuonDecayEmissivity
   PUBLIC :: GeneralAngleAveragedOutgoingScattering_Moments
   PUBLIC :: SelectLambdaFromProcessIndex
-  PUBLIC :: Compute_Is_Integrals
+  PUBLIC :: Compute_Is_Integrals, Compute_Is_Integrals_Pre
+  PUBLIC :: Compute_Is_Integrals_Row, Compute_Is_Integrals_Pair_Row, Compute_Is_Integrals_IMD_Row
+  PUBLIC :: Eval_f_gamma, LeptonBalanceSeriesThreshold
   PUBLIC :: A1_f
   PUBLIC :: B1_f
   PUBLIC :: C1_f
@@ -1482,154 +1488,844 @@ CONTAINS
     REAL(DP), INTENT(IN)  :: E1, E3, E_minus, T, xMu_l2, xMu_l4
     REAL(DP), INTENT(OUT) :: I0, I1, I2
 
-    ! Directly subtracting F_s(z+xi)-F_s(z) loses O(epsilon/|xi|)
-    ! relative accuracy.  Below this threshold use the cubic expansion of
-    ! the complete divided difference, rather than replacing it by only its
-    ! xi=0 limit.  The O(xi^4) truncation and floating-point subtraction
-    ! errors are both below about 1.e-12 at the branch point.
-    REAL(DP), PARAMETER :: xi_tol = LeptonBalanceSeriesThreshold
+    REAL(DP) :: InvT, T2, T3, eta, eta_prime, xi, y, fg
+    LOGICAL  :: IsSmallXi
 
-    REAL(DP) :: xi, y, eta, eta_prime
+    InvT      = 1.0_DP / T
+    T2        = T * T
+    T3        = T2 * T
+    eta       = xMu_l2 * InvT
+    eta_prime = ( E3 - E1 + xMu_l4 ) * InvT
+    xi        = eta_prime - eta
+    y         = E_minus * InvT
+    IsSmallXi = ( ABS(xi) <= LeptonBalanceSeriesThreshold )
+    IF( IsSmallXi )THEN
+      fg = 0.0_DP
+    ELSE
+      fg = Eval_f_gamma( xi )
+    END IF
+
+    CALL Compute_Is_Integrals_Pre &
+      ( y, T, T2, T3, eta, eta_prime, xi, IsSmallXi, fg, I0, I1, I2 )
+
+  END SUBROUTINE Compute_Is_Integrals
+
+
+  SUBROUTINE Compute_Is_Integrals_Pre &
+    ( y, T, T2, T3, eta, eta_prime, xi, IsSmallXi, fg, I0, I1, I2 )
+#if defined(WEAKLIB_OMP_OL)
+    !$OMP DECLARE TARGET
+#elif defined(WEAKLIB_OACC)
+    !$ACC ROUTINE SEQ
+#endif
+    ! Evaluates Guo (2020) Eqs. 7a-7c using angle-independent invariants
+    ! (T2, T3, eta, eta_prime, xi, IsSmallXi, fg) hoisted outside the angular loop.
+    REAL(DP), INTENT(IN)  :: y, T, T2, T3, eta, eta_prime, xi, fg
+    LOGICAL,  INTENT(IN)  :: IsSmallXi
+    REAL(DP), INTENT(OUT) :: I0, I1, I2
+
+    REAL(DP) :: z1, z2, ex, dF0, dF1, dF2, Tfg
     REAL(DP) :: F0_eta, F1_eta, F2_eta
     REAL(DP) :: F0_etap, F1_etap, F2_etap
-    REAL(DP) :: fg, f, f_1, f_2, f_3, zFD, inverseFD
+    REAL(DP) :: f, f_1, f_2, f_3, zFD, inverseFD
     REAL(DP) :: H0_1, H0_2, H0_3, H0_4
     REAL(DP) :: H1_1, H1_2, H1_3, H1_4
     REAL(DP) :: H2_1, H2_2, H2_3, H2_4
 
-    I0 = 0.0d0; I1 = 0.0d0; I2 = 0.0d0
+    I0 = 0.0_DP
+    I1 = 0.0_DP
+    I2 = 0.0_DP
 
-    ! --- Kinematic parameters ---
-    ! Notice that eta_prime = eta - (E1 - E3 + xMu_l2 - xMu_l4) / T
-    eta       = xMu_l2 / T
-    eta_prime = (E3 - E1 + xMu_l4) / T
-    xi        = eta_prime - eta
+    z1 = eta - y
+    z2 = eta_prime - y
 
-    ! --- Lower Integration Limit (y = E_- / T) ---
-    y = E_minus / T
+    ! Extreme non-degenerate underflow: both F_s(z1) and F_s(z2) are identically 0.
+    IF( MAX(z1, z2) < -745.0_DP ) RETURN
 
+    ! Exact-precision Maxwell-Boltzmann regime: when both z1 <= -40 and z2 <= -40,
+    ! f2 <= 4.2e-18 and f4 <= 4.2e-18 (< eps_mach/50), so [F_s(z2)-F_s(z1)]/(exp(xi)-1)
+    ! reduces analytically to exp(z1) for all xi (positive, negative, or zero) to < 0.5 ULP.
+    IF( z1 <= -40.0_DP .AND. z2 <= -40.0_DP )THEN
+      IF( z1 < -745.0_DP ) RETURN
+      ex = EXP( z1 )
+      I0 = T  * ex
+      I1 = T2 * ( 1.0_DP + y ) * ex
+      I2 = T3 * ( 2.0_DP + y * ( 2.0_DP + y ) ) * ex
+      RETURN
+    END IF
+
+    IF( IsSmallXi )THEN
 #if WEAKLIB_FD_INTEGRALS_METHOD == 1
-      IF (.NOT. GauLegInitialized) THEN
-        CALL gauleg(-1.0d0, 1.0d0, xa_FI, wa_FI, nGL_FI)
+      IF( .NOT. GauLegInitialized )THEN
+        CALL gauleg( -1.0_DP, 1.0_DP, xa_FI, wa_FI, nGL_FI )
         GauLegInitialized = .TRUE.
-      ENDIF
-
-      ! --- Compute raw complete Fermi-Dirac integrals F_s(z) = F_s(\eta - y) ---
-      F0_eta = FI0   (    eta - y )
-      F1_eta = Num_Fn( 1, eta - y, xa_FI, wa_FI, nGL_FI)
-      F2_eta = Num_Fn( 2, eta - y, xa_FI, wa_FI, nGL_FI)
-
-      F0_etap = FI0   (    eta_prime - y )
-      F1_etap = Num_Fn( 1, eta_prime - y, xa_FI, wa_FI, nGL_FI)
-      F2_etap = Num_Fn( 2, eta_prime - y, xa_FI, wa_FI, nGL_FI)
-
+      END IF
+      F0_eta = FI0( z1 )
+      F1_eta = Num_Fn( 1, z1, xa_FI, wa_FI, nGL_FI )
 #elif WEAKLIB_FD_INTEGRALS_METHOD == 2
-
       CALL Init_Polylogarithms()
-      ! --- Evaluate F_s(eta, y) and F_s(eta_prime, y) using polylog-based functions ---
-      CALL Fermi_Dirac_Integrals( eta       - y, F0_eta , F1_eta , F2_eta )
-      CALL Fermi_Dirac_Integrals( eta_prime - y, F0_etap, F1_etap, F2_etap )
-
+      CALL Fermi_Dirac_Integrals( z1, F0_eta, F1_eta, F2_eta )
 #elif WEAKLIB_FD_INTEGRALS_METHOD == 3
-
-      ! --- Evaluate F_s(eta, y) and F_s(eta_prime, y) using Fukushima (2015) routines ---
-      F0_eta = F0z_Fukushima( eta - y )
-      F1_eta = F1z_Fukushima( eta - y )
-      F2_eta = F2z_Fukushima( eta - y )
-
-      F0_etap = F0z_Fukushima( eta_prime - y )
-      F1_etap = F1z_Fukushima( eta_prime - y )
-      F2_etap = F2z_Fukushima( eta_prime - y )
-
+      CALL F01z_Fukushima( z1, F0_eta, F1_eta )
 #endif
-
-    IF (ABS(xi) <= xi_tol) THEN
-      ! Write each integral as
-      !
-      !   [ H_s(z+xi) - H_s(z) ] / [ exp(xi) - 1 ],  z=eta-y,
-      !
-      ! and expand the complete quotient through O(xi^3).  Keeping the
-      ! finite-xi terms is important: the former constant l'Hopital branch
-      ! introduced an O(xi) discontinuity while the direct branch suffered
-      ! cancellation immediately above its 1.e-8 threshold.
-      zFD = EXP( -ABS(eta-y) )
-      inverseFD = 1.0_DP / ( 1.0_DP+zFD )
-      f = MERGE( zFD, 1.0_DP, y >= eta ) * inverseFD
-      ! Keep the derivative when f rounds to one in a degenerate gas.
-      f_1 = ( zFD * inverseFD ) * inverseFD
-      f_2 = f_1 * ( 1.0_DP - 2.0_DP*f )
-      f_3 = f_1 * ( 1.0_DP - 6.0_DP*f + 6.0_DP*f*f )
+      ! Divided-difference expansion of [H_s(z1+xi) - H_s(z1)] / [exp(xi) - 1]
+      ! through O(xi^3); does not require F_s(z2) or F_2(z1).
+      zFD       = EXP( -ABS(z1) )
+      inverseFD = 1.0_DP / ( 1.0_DP + zFD )
+      f         = MERGE( zFD, 1.0_DP, z1 <= 0.0_DP ) * inverseFD
+      f_1       = ( zFD * inverseFD ) * inverseFD
+      f_2       = f_1 * ( 1.0_DP - 2.0_DP * f )
+      f_3       = f_1 * ( 1.0_DP - 6.0_DP * f + 6.0_DP * f * f )
 
       H0_1 = f
       H0_2 = f_1
       H0_3 = f_2
       H0_4 = f_3
 
-      H1_1 = F0_eta + y*f
-      H1_2 = f + y*f_1
-      H1_3 = f_1 + y*f_2
-      H1_4 = f_2 + y*f_3
+      H1_1 = F0_eta + y * f
+      H1_2 = f + y * f_1
+      H1_3 = f_1 + y * f_2
+      H1_4 = f_2 + y * f_3
 
-      H2_1 = 2.0_DP*F1_eta + 2.0_DP*y*F0_eta + y*y*f
-      H2_2 = 2.0_DP*F0_eta + 2.0_DP*y*f + y*y*f_1
-      H2_3 = 2.0_DP*f + 2.0_DP*y*f_1 + y*y*f_2
-      H2_4 = 2.0_DP*f_1 + 2.0_DP*y*f_2 + y*y*f_3
+      H2_1 = 2.0_DP * F1_eta + 2.0_DP * y * F0_eta + y * y * f
+      H2_2 = 2.0_DP * F0_eta + 2.0_DP * y * f + y * y * f_1
+      H2_3 = 2.0_DP * f + 2.0_DP * y * f_1 + y * y * f_2
+      H2_4 = 2.0_DP * f_1 + 2.0_DP * y * f_2 + y * y * f_3
 
-      I0 = T    * DividedDifferenceSeries &
-                      ( xi, H0_1, H0_2, H0_3, H0_4 )
-      I1 = T**2 * DividedDifferenceSeries &
-                      ( xi, H1_1, H1_2, H1_3, H1_4 )
-      I2 = T**3 * DividedDifferenceSeries &
-                      ( xi, H2_1, H2_2, H2_3, H2_4 )
-
+      I0 = T  * DividedDifferenceSeries( xi, H0_1, H0_2, H0_3, H0_4 )
+      I1 = T2 * DividedDifferenceSeries( xi, H1_1, H1_2, H1_3, H1_4 )
+      I2 = T3 * DividedDifferenceSeries( xi, H2_1, H2_2, H2_3, H2_4 )
     ELSE
-      ! =====================================================================
-      ! GENERAL CASE: Guo 2020 Eqs. 7a, 7b, and 7c
-      ! =====================================================================
+      IF( fg == 0.0_DP ) RETURN
+#if WEAKLIB_FD_INTEGRALS_METHOD == 1
+      IF( .NOT. GauLegInitialized )THEN
+        CALL gauleg( -1.0_DP, 1.0_DP, xa_FI, wa_FI, nGL_FI )
+        GauLegInitialized = .TRUE.
+      END IF
+      F0_eta  = FI0( z1 )
+      F1_eta  = Num_Fn( 1, z1, xa_FI, wa_FI, nGL_FI )
+      F2_eta  = Num_Fn( 2, z1, xa_FI, wa_FI, nGL_FI )
+      F0_etap = FI0( z2 )
+      F1_etap = Num_Fn( 1, z2, xa_FI, wa_FI, nGL_FI )
+      F2_etap = Num_Fn( 2, z2, xa_FI, wa_FI, nGL_FI )
+#elif WEAKLIB_FD_INTEGRALS_METHOD == 2
+      CALL Init_Polylogarithms()
+      CALL Fermi_Dirac_Integrals( z1, F0_eta,  F1_eta,  F2_eta  )
+      CALL Fermi_Dirac_Integrals( z2, F0_etap, F1_etap, F2_etap )
+#elif WEAKLIB_FD_INTEGRALS_METHOD == 3
+      CALL F012z_Pair_Fukushima( z1, z2, dF0, dF1, dF2 )
+#endif
+#if WEAKLIB_FD_INTEGRALS_METHOD != 3
+      dF0 = F0_etap - F0_eta
+      dF1 = F1_etap - F1_eta
+      dF2 = F2_etap - F2_eta
+#endif
+      Tfg = T * fg
 
-      fg = f_gamma( xi )
-      ! Guo Eq. 7a
-      I0 = T * fg * ( F0_etap - F0_eta )
-
-      ! Guo Eq. 7b
-      I1 = (T**2) * fg * ( (F1_etap - F1_eta) + &
-            y * (F0_etap - F0_eta) )
-
-      ! Guo Eq. 7c
-      I2 = (T**3) * fg * ( (F2_etap - F2_eta) + &
-          2.0d0 * y * (F1_etap - F1_eta) + (y**2) * (F0_etap - F0_eta) )
-
+      I0 = Tfg * dF0
+      I1 = ( Tfg * T )  * ( dF1 + y * dF0 )
+      I2 = ( Tfg * T2 ) * ( dF2 + y * ( 2.0_DP * dF1 + y * dF0 ) )
     END IF
 
   CONTAINS
 
-  PURE FUNCTION DividedDifferenceSeries( z, H_1, H_2, H_3, H_4 ) &
-      RESULT(res)
-    REAL(DP), INTENT(IN) :: z, H_1, H_2, H_3, H_4
-    REAL(DP) :: res
+    PURE FUNCTION DividedDifferenceSeries( z, H_1, H_2, H_3, H_4 ) RESULT( res )
+      REAL(DP), INTENT(IN) :: z, H_1, H_2, H_3, H_4
+      REAL(DP) :: res, z2
 
-    res = H_1 &
-          + 0.5_DP*z*( H_2-H_1 ) &
-          + z*z*( H_3/6.0_DP-H_2/4.0_DP+H_1/12.0_DP ) &
-          + z*z*z*( H_4-2.0_DP*H_3+H_2 )/24.0_DP
+      z2  = z * z
+      res = H_1 &
+            + 0.5_DP * z * ( H_2 - H_1 ) &
+            + z2 * ( H_3 / 6.0_DP - 0.25_DP * H_2 + H_1 / 12.0_DP ) &
+            + ( z2 * z ) * ( H_4 - 2.0_DP * H_3 + H_2 ) / 24.0_DP
+    END FUNCTION DividedDifferenceSeries
 
-  END FUNCTION DividedDifferenceSeries
+  END SUBROUTINE Compute_Is_Integrals_Pre
 
-  PURE FUNCTION f_gamma( z ) RESULT(res)
+
+  SUBROUTINE Compute_Is_Integrals_Row &
+    ( nTh, E_minus_row, wa_row, InvT, T, T2, T3, eta, eta_prime, xi, IsSmallXi, fg, I0w, I1w, I2w )
+#if defined(WEAKLIB_OMP_OL)
+    !$OMP DECLARE TARGET
+#elif defined(WEAKLIB_OACC)
+    !$ACC ROUTINE SEQ
+#endif
+    ! Evaluates weight-scaled I_s(E_minus_row(iTh)) * wa_row(iTh) across all nTh
+    ! angular quadrature nodes using row-level Boltzmann SIMD and batched Fukushima FD.
+    INTEGER,  INTENT(IN)  :: nTh
+    REAL(DP), INTENT(IN)  :: E_minus_row(nTh), wa_row(nTh), InvT, T, T2, T3, eta, eta_prime, xi, fg
+    LOGICAL,  INTENT(IN)  :: IsSmallXi
+    REAL(DP), INTENT(OUT) :: I0w(nTh), I1w(nTh), I2w(nTh)
+
+    INTEGER, PARAMETER :: nRowMax = 64
+    INTEGER  :: iTh
+    REAL(DP) :: Em, y, MaxEta, I0v, I1v, I2v, wTh, yMin, z1Min, ex, Tfg, Tfg1, Tfg2, dF0i, dF1i, dF2i
+    REAL(DP) :: y_v(nRowMax), z1_v(nRowMax), z2_v(nRowMax), dF0_v(nRowMax), dF1_v(nRowMax), dF2_v(nRowMax)
+    LOGICAL  :: AllPos
+
+    MaxEta = MAX( eta, eta_prime )
+
+#if WEAKLIB_FD_INTEGRALS_METHOD == 3
+    IF( nTh <= nRowMax )THEN
+      AllPos = .TRUE.
+      yMin   = HUGE( 1.0_DP )
+      DO iTh = 1, nTh
+        Em = E_minus_row(iTh)
+        IF( Em < 0.0_DP )THEN
+          AllPos = .FALSE.
+          EXIT
+        END IF
+        y        = Em * InvT
+        y_v(iTh) = y
+        IF( y < yMin ) yMin = y
+      END DO
+
+      IF( AllPos )THEN
+        IF( MaxEta - yMin < -745.0_DP )THEN
+          DO iTh = 1, nTh
+            I0w(iTh) = 0.0_DP
+            I1w(iTh) = 0.0_DP
+            I2w(iTh) = 0.0_DP
+          END DO
+          RETURN
+        END IF
+
+        ! Row-level exact-precision Maxwell-Boltzmann SIMD path (z1 <= -40 and z2 <= -40).
+        IF( MaxEta - yMin <= -40.0_DP )THEN
+          IF( eta - yMin < -745.0_DP )THEN
+            DO iTh = 1, nTh
+              I0w(iTh) = 0.0_DP
+              I1w(iTh) = 0.0_DP
+              I2w(iTh) = 0.0_DP
+            END DO
+            RETURN
+          END IF
+          z1Min = eta - y_v(1)
+          DO iTh = 1, nTh
+            z1_v(iTh) = eta - y_v(iTh)
+            IF( z1_v(iTh) < z1Min ) z1Min = z1_v(iTh)
+          END DO
+          IF( z1Min >= -745.0_DP )THEN
+#if !defined(WEAKLIB_OMP_OL) && !defined(WEAKLIB_OACC)
+            !$OMP SIMD PRIVATE(y, ex)
+#endif
+            DO iTh = 1, nTh
+              y        = y_v(iTh)
+              ex       = EXP( z1_v(iTh) ) * wa_row(iTh)
+              I0w(iTh) = T  * ex
+              I1w(iTh) = T2 * ( 1.0_DP + y ) * ex
+              I2w(iTh) = T3 * ( 2.0_DP + y * ( 2.0_DP + y ) ) * ex
+            END DO
+          ELSE
+#if !defined(WEAKLIB_OMP_OL) && !defined(WEAKLIB_OACC)
+            !$OMP SIMD PRIVATE(y, ex)
+#endif
+            DO iTh = 1, nTh
+              y        = y_v(iTh)
+              ex       = MERGE( EXP( MAX( z1_v(iTh), -745.0_DP ) ), 0.0_DP, z1_v(iTh) >= -745.0_DP ) * wa_row(iTh)
+              I0w(iTh) = T  * ex
+              I1w(iTh) = T2 * ( 1.0_DP + y ) * ex
+              I2w(iTh) = T3 * ( 2.0_DP + y * ( 2.0_DP + y ) ) * ex
+            END DO
+          END IF
+          RETURN
+        END IF
+
+        ! Batched non-small-xi Fukushima evaluation across the whole row.
+        IF( .NOT. IsSmallXi )THEN
+          IF( fg == 0.0_DP )THEN
+            DO iTh = 1, nTh
+              I0w(iTh) = 0.0_DP
+              I1w(iTh) = 0.0_DP
+              I2w(iTh) = 0.0_DP
+            END DO
+            RETURN
+          END IF
+#if !defined(WEAKLIB_OMP_OL) && !defined(WEAKLIB_OACC)
+          !$OMP SIMD
+#endif
+          DO iTh = 1, nTh
+            z1_v(iTh) = eta       - y_v(iTh)
+            z2_v(iTh) = eta_prime - y_v(iTh)
+          END DO
+          CALL F012z_Pair_Row_Fukushima( nTh, z1_v(1:nTh), z2_v(1:nTh), xi, dF0_v(1:nTh), dF1_v(1:nTh), dF2_v(1:nTh) )
+          Tfg  = T  * fg
+          Tfg1 = T2 * fg
+          Tfg2 = T3 * fg
+#if !defined(WEAKLIB_OMP_OL) && !defined(WEAKLIB_OACC)
+          !$OMP SIMD PRIVATE(y, wTh, dF0i, dF1i, dF2i)
+#endif
+          DO iTh = 1, nTh
+            y        = y_v(iTh)
+            wTh      = wa_row(iTh)
+            dF0i     = dF0_v(iTh)
+            dF1i     = dF1_v(iTh)
+            dF2i     = dF2_v(iTh)
+            I0w(iTh) = ( Tfg  * wTh ) * dF0i
+            I1w(iTh) = ( Tfg1 * wTh ) * ( dF1i + y * dF0i )
+            I2w(iTh) = ( Tfg2 * wTh ) * ( dF2i + y * ( 2.0_DP * dF1i + y * dF0i ) )
+          END DO
+          IF( ABS( xi ) < 0.5_DP )THEN
+            DO iTh = 1, nTh
+              IF( z1_v(iTh) <= -40.0_DP .AND. z2_v(iTh) <= -40.0_DP )THEN
+                IF( z1_v(iTh) < -745.0_DP )THEN
+                  I0w(iTh) = 0.0_DP
+                  I1w(iTh) = 0.0_DP
+                  I2w(iTh) = 0.0_DP
+                ELSE
+                  y        = y_v(iTh)
+                  ex       = EXP( z1_v(iTh) ) * wa_row(iTh)
+                  I0w(iTh) = T  * ex
+                  I1w(iTh) = T2 * ( 1.0_DP + y ) * ex
+                  I2w(iTh) = T3 * ( 2.0_DP + y * ( 2.0_DP + y ) ) * ex
+                END IF
+              END IF
+            END DO
+          END IF
+          RETURN
+        END IF
+      END IF
+    END IF
+#endif
+
+    DO iTh = 1, nTh
+      Em = E_minus_row(iTh)
+      IF( Em < 0.0_DP )THEN
+        I0w(iTh) = 0.0_DP
+        I1w(iTh) = 0.0_DP
+        I2w(iTh) = 0.0_DP
+        CYCLE
+      END IF
+      y = Em * InvT
+      IF( MaxEta - y < -745.0_DP )THEN
+        I0w(iTh) = 0.0_DP
+        I1w(iTh) = 0.0_DP
+        I2w(iTh) = 0.0_DP
+        CYCLE
+      END IF
+      CALL Compute_Is_Integrals_Pre( y, T, T2, T3, eta, eta_prime, xi, IsSmallXi, fg, I0v, I1v, I2v )
+      wTh      = wa_row(iTh)
+      I0w(iTh) = I0v * wTh
+      I1w(iTh) = I1v * wTh
+      I2w(iTh) = I2v * wTh
+    END DO
+  END SUBROUTINE Compute_Is_Integrals_Row
+
+
+  SUBROUTINE Compute_Is_Integrals_Pair_Row &
+    ( nTh, Em1_row, Em2_row, wa_row, InvT, T, T2, T3, eta1, etap1, eta2, etap2, &
+      xi, IsSmallXi, fg1, fg2, I0w1, I1w1, I2w1, I0w2, I1w2, I2w2 )
+#if defined(WEAKLIB_OMP_OL)
+    !$OMP DECLARE TARGET
+#elif defined(WEAKLIB_OACC)
+    !$ACC ROUTINE SEQ
+#endif
+    ! Jointly evaluates weight-scaled I_s integrals for a conjugate LFE/LFC pair
+    ! where (E1, E3, e->mu) and (E3, E1, mu->e) share identical shifted Fermi-Dirac
+    ! arguments (z1_2 == z2_1, z2_2 == z1_1), using row-level Boltzmann SIMD and
+    ! batched Fukushima FD evaluation.
+    INTEGER,  INTENT(IN)  :: nTh
+    REAL(DP), INTENT(IN)  :: Em1_row(nTh), Em2_row(nTh), wa_row(nTh)
+    REAL(DP), INTENT(IN)  :: InvT, T, T2, T3, eta1, etap1, eta2, etap2, xi, fg1, fg2
+    LOGICAL,  INTENT(IN)  :: IsSmallXi
+    REAL(DP), INTENT(OUT) :: I0w1(nTh), I1w1(nTh), I2w1(nTh)
+    REAL(DP), INTENT(OUT) :: I0w2(nTh), I1w2(nTh), I2w2(nTh)
+
+    INTEGER, PARAMETER :: nRowMax = 64
+    INTEGER  :: iTh
+    REAL(DP) :: Em1, Em2, y1, y2, z1, z2, ex1, ex2, dF0, dF1, dF2
+    REAL(DP) :: Tfg1, Tfg2, Tfg1_1, Tfg1_2, Tfg2_1, Tfg2_2, wTh, I0v, I1v, I2v, y1Min
+    REAL(DP) :: y1_v(nRowMax), y2_v(nRowMax), z1_v(nRowMax), z2_v(nRowMax)
+    REAL(DP) :: dF0_v(nRowMax), dF1_v(nRowMax), dF2_v(nRowMax)
+    LOGICAL  :: AllPos
+#if WEAKLIB_FD_INTEGRALS_METHOD != 3
+    REAL(DP) :: F0_1, F1_1, F2_1, F0_2, F1_2, F2_2
+#endif
+
+    Tfg1 =  T * fg1
+    Tfg2 = -T * fg2
+
+#if WEAKLIB_FD_INTEGRALS_METHOD == 3
+    IF( nTh <= nRowMax )THEN
+      AllPos = .TRUE.
+      y1Min  = HUGE( 1.0_DP )
+      DO iTh = 1, nTh
+        Em1 = Em1_row(iTh)
+        Em2 = Em2_row(iTh)
+        IF( Em1 < 0.0_DP .OR. Em2 < 0.0_DP )THEN
+          AllPos = .FALSE.
+          EXIT
+        END IF
+        y1        = Em1 * InvT
+        y1_v(iTh) = y1
+        y2_v(iTh) = Em2 * InvT
+        IF( y1 < y1Min ) y1Min = y1
+      END DO
+
+      IF( AllPos )THEN
+        IF( MAX( eta1, etap1 ) - y1Min < -745.0_DP )THEN
+          DO iTh = 1, nTh
+            I0w1(iTh) = 0.0_DP
+            I1w1(iTh) = 0.0_DP
+            I2w1(iTh) = 0.0_DP
+            I0w2(iTh) = 0.0_DP
+            I1w2(iTh) = 0.0_DP
+            I2w2(iTh) = 0.0_DP
+          END DO
+          RETURN
+        END IF
+
+        ! Row-level Maxwell-Boltzmann SIMD path (both z1 <= -40 and z2 <= -40).
+        IF( MAX( eta1, etap1 ) - y1Min <= -40.0_DP )THEN
+          IF( ( IsSmallXi .OR. fg1 /= 0.0_DP ) .AND. ( eta1 - y1Min >= -745.0_DP ) )THEN
+#if !defined(WEAKLIB_OMP_OL) && !defined(WEAKLIB_OACC)
+            !$OMP SIMD PRIVATE(y1, z1, ex1)
+#endif
+            DO iTh = 1, nTh
+              y1        = y1_v(iTh)
+              z1        = eta1 - y1
+              ex1       = MERGE( EXP( MAX( z1, -745.0_DP ) ), 0.0_DP, z1 >= -745.0_DP ) * wa_row(iTh)
+              I0w1(iTh) = T  * ex1
+              I1w1(iTh) = T2 * ( 1.0_DP + y1 ) * ex1
+              I2w1(iTh) = T3 * ( 2.0_DP + y1 * ( 2.0_DP + y1 ) ) * ex1
+            END DO
+          ELSE
+            DO iTh = 1, nTh
+              I0w1(iTh) = 0.0_DP
+              I1w1(iTh) = 0.0_DP
+              I2w1(iTh) = 0.0_DP
+            END DO
+          END IF
+          IF( ( IsSmallXi .OR. fg2 /= 0.0_DP ) .AND. ( etap1 - y1Min >= -745.0_DP ) )THEN
+#if !defined(WEAKLIB_OMP_OL) && !defined(WEAKLIB_OACC)
+            !$OMP SIMD PRIVATE(y2, z2, ex2)
+#endif
+            DO iTh = 1, nTh
+              y2        = y2_v(iTh)
+              z2        = etap1 - y1_v(iTh)
+              ex2       = MERGE( EXP( MAX( z2, -745.0_DP ) ), 0.0_DP, z2 >= -745.0_DP ) * wa_row(iTh)
+              I0w2(iTh) = T  * ex2
+              I1w2(iTh) = T2 * ( 1.0_DP + y2 ) * ex2
+              I2w2(iTh) = T3 * ( 2.0_DP + y2 * ( 2.0_DP + y2 ) ) * ex2
+            END DO
+          ELSE
+            DO iTh = 1, nTh
+              I0w2(iTh) = 0.0_DP
+              I1w2(iTh) = 0.0_DP
+              I2w2(iTh) = 0.0_DP
+            END DO
+          END IF
+          RETURN
+        END IF
+
+        IF( .NOT. IsSmallXi )THEN
+#if !defined(WEAKLIB_OMP_OL) && !defined(WEAKLIB_OACC)
+          !$OMP SIMD
+#endif
+          DO iTh = 1, nTh
+            z1_v(iTh) = eta1  - y1_v(iTh)
+            z2_v(iTh) = etap1 - y1_v(iTh)
+          END DO
+          CALL F012z_Pair_Row_Fukushima( nTh, z1_v(1:nTh), z2_v(1:nTh), xi, dF0_v(1:nTh), dF1_v(1:nTh), dF2_v(1:nTh) )
+
+          IF( fg1 /= 0.0_DP )THEN
+            Tfg1_1 = Tfg1 * T
+            Tfg1_2 = Tfg1 * T2
+#if !defined(WEAKLIB_OMP_OL) && !defined(WEAKLIB_OACC)
+            !$OMP SIMD PRIVATE(y1, wTh, dF0, dF1, dF2)
+#endif
+            DO iTh = 1, nTh
+              y1        = y1_v(iTh)
+              wTh       = wa_row(iTh)
+              dF0       = dF0_v(iTh)
+              dF1       = dF1_v(iTh)
+              dF2       = dF2_v(iTh)
+              I0w1(iTh) = ( Tfg1   * wTh ) * dF0
+              I1w1(iTh) = ( Tfg1_1 * wTh ) * ( dF1 + y1 * dF0 )
+              I2w1(iTh) = ( Tfg1_2 * wTh ) * ( dF2 + y1 * ( 2.0_DP * dF1 + y1 * dF0 ) )
+            END DO
+          ELSE
+            DO iTh = 1, nTh
+              I0w1(iTh) = 0.0_DP
+              I1w1(iTh) = 0.0_DP
+              I2w1(iTh) = 0.0_DP
+            END DO
+          END IF
+
+          IF( fg2 /= 0.0_DP )THEN
+            Tfg2_1 = Tfg2 * T
+            Tfg2_2 = Tfg2 * T2
+#if !defined(WEAKLIB_OMP_OL) && !defined(WEAKLIB_OACC)
+            !$OMP SIMD PRIVATE(y2, wTh, dF0, dF1, dF2)
+#endif
+            DO iTh = 1, nTh
+              y2        = y2_v(iTh)
+              wTh       = wa_row(iTh)
+              dF0       = dF0_v(iTh)
+              dF1       = dF1_v(iTh)
+              dF2       = dF2_v(iTh)
+              I0w2(iTh) = ( Tfg2   * wTh ) * dF0
+              I1w2(iTh) = ( Tfg2_1 * wTh ) * ( dF1 + y2 * dF0 )
+              I2w2(iTh) = ( Tfg2_2 * wTh ) * ( dF2 + y2 * ( 2.0_DP * dF1 + y2 * dF0 ) )
+            END DO
+          ELSE
+            DO iTh = 1, nTh
+              I0w2(iTh) = 0.0_DP
+              I1w2(iTh) = 0.0_DP
+              I2w2(iTh) = 0.0_DP
+            END DO
+          END IF
+
+          IF( ABS( xi ) < 0.5_DP )THEN
+            DO iTh = 1, nTh
+              IF( z1_v(iTh) <= -40.0_DP .AND. z2_v(iTh) <= -40.0_DP )THEN
+                wTh = wa_row(iTh)
+                IF( fg1 /= 0.0_DP )THEN
+                  IF( z1_v(iTh) < -745.0_DP )THEN
+                    I0w1(iTh) = 0.0_DP
+                    I1w1(iTh) = 0.0_DP
+                    I2w1(iTh) = 0.0_DP
+                  ELSE
+                    y1        = y1_v(iTh)
+                    ex1       = EXP( z1_v(iTh) ) * wTh
+                    I0w1(iTh) = T  * ex1
+                    I1w1(iTh) = T2 * ( 1.0_DP + y1 ) * ex1
+                    I2w1(iTh) = T3 * ( 2.0_DP + y1 * ( 2.0_DP + y1 ) ) * ex1
+                  END IF
+                END IF
+                IF( fg2 /= 0.0_DP )THEN
+                  IF( z2_v(iTh) < -745.0_DP )THEN
+                    I0w2(iTh) = 0.0_DP
+                    I1w2(iTh) = 0.0_DP
+                    I2w2(iTh) = 0.0_DP
+                  ELSE
+                    y2        = y2_v(iTh)
+                    ex2       = EXP( z2_v(iTh) ) * wTh
+                    I0w2(iTh) = T  * ex2
+                    I1w2(iTh) = T2 * ( 1.0_DP + y2 ) * ex2
+                    I2w2(iTh) = T3 * ( 2.0_DP + y2 * ( 2.0_DP + y2 ) ) * ex2
+                  END IF
+                END IF
+              END IF
+            END DO
+          END IF
+          RETURN
+        END IF
+      END IF
+    END IF
+#endif
+
+    DO iTh = 1, nTh
+      I0w1(iTh) = 0.0_DP
+      I1w1(iTh) = 0.0_DP
+      I2w1(iTh) = 0.0_DP
+      I0w2(iTh) = 0.0_DP
+      I1w2(iTh) = 0.0_DP
+      I2w2(iTh) = 0.0_DP
+
+      Em1 = Em1_row(iTh)
+      Em2 = Em2_row(iTh)
+      IF( Em1 < 0.0_DP .OR. Em2 < 0.0_DP ) CYCLE
+      y1 = Em1 * InvT
+      y2 = Em2 * InvT
+      z1 = eta1 - y1
+      z2 = etap1 - y1
+      IF( MAX(z1, z2) < -745.0_DP ) CYCLE
+      wTh = wa_row(iTh)
+
+      IF( z1 <= -40.0_DP .AND. z2 <= -40.0_DP )THEN
+        IF( ( IsSmallXi .OR. fg1 /= 0.0_DP ) .AND. z1 >= -745.0_DP )THEN
+          ex1       = EXP( z1 ) * wTh
+          I0w1(iTh) = T  * ex1
+          I1w1(iTh) = T2 * ( 1.0_DP + y1 ) * ex1
+          I2w1(iTh) = T3 * ( 2.0_DP + y1 * ( 2.0_DP + y1 ) ) * ex1
+        END IF
+        IF( ( IsSmallXi .OR. fg2 /= 0.0_DP ) .AND. z2 >= -745.0_DP )THEN
+          ex2       = EXP( z2 ) * wTh
+          I0w2(iTh) = T  * ex2
+          I1w2(iTh) = T2 * ( 1.0_DP + y2 ) * ex2
+          I2w2(iTh) = T3 * ( 2.0_DP + y2 * ( 2.0_DP + y2 ) ) * ex2
+        END IF
+        CYCLE
+      END IF
+
+      IF( IsSmallXi )THEN
+        CALL Compute_Is_Integrals_Pre( y1, T, T2, T3, eta1, etap1,  xi, .TRUE., 0.0_DP, I0v, I1v, I2v )
+        I0w1(iTh) = I0v * wTh
+        I1w1(iTh) = I1v * wTh
+        I2w1(iTh) = I2v * wTh
+        CALL Compute_Is_Integrals_Pre( y2, T, T2, T3, eta2, etap2, -xi, .TRUE., 0.0_DP, I0v, I1v, I2v )
+        I0w2(iTh) = I0v * wTh
+        I1w2(iTh) = I1v * wTh
+        I2w2(iTh) = I2v * wTh
+      ELSE
+#if WEAKLIB_FD_INTEGRALS_METHOD == 1
+        IF( .NOT. GauLegInitialized )THEN
+          CALL gauleg( -1.0_DP, 1.0_DP, xa_FI, wa_FI, nGL_FI )
+          GauLegInitialized = .TRUE.
+        END IF
+        F0_1 = FI0( z1 )
+        F1_1 = Num_Fn( 1, z1, xa_FI, wa_FI, nGL_FI )
+        F2_1 = Num_Fn( 2, z1, xa_FI, wa_FI, nGL_FI )
+        F0_2 = FI0( z2 )
+        F1_2 = Num_Fn( 1, z2, xa_FI, wa_FI, nGL_FI )
+        F2_2 = Num_Fn( 2, z2, xa_FI, wa_FI, nGL_FI )
+        dF0 = F0_2 - F0_1
+        dF1 = F1_2 - F1_1
+        dF2 = F2_2 - F2_1
+#elif WEAKLIB_FD_INTEGRALS_METHOD == 2
+        CALL Init_Polylogarithms()
+        CALL Fermi_Dirac_Integrals( z1, F0_1, F1_1, F2_1 )
+        CALL Fermi_Dirac_Integrals( z2, F0_2, F1_2, F2_2 )
+        dF0 = F0_2 - F0_1
+        dF1 = F1_2 - F1_1
+        dF2 = F2_2 - F2_1
+#elif WEAKLIB_FD_INTEGRALS_METHOD == 3
+        CALL F012z_Pair_Fukushima( z1, z2, dF0, dF1, dF2 )
+#endif
+        IF( fg1 /= 0.0_DP )THEN
+          I0w1(iTh) = ( Tfg1 * wTh ) * dF0
+          I1w1(iTh) = ( Tfg1 * T * wTh ) * ( dF1 + y1 * dF0 )
+          I2w1(iTh) = ( Tfg1 * T2 * wTh ) * ( dF2 + y1 * ( 2.0_DP * dF1 + y1 * dF0 ) )
+        END IF
+        IF( fg2 /= 0.0_DP )THEN
+          ! dF_LFC = -dF_LFE, absorbed into Tfg2 = -T * fg2
+          I0w2(iTh) = ( Tfg2 * wTh ) * dF0
+          I1w2(iTh) = ( Tfg2 * T * wTh ) * ( dF1 + y2 * dF0 )
+          I2w2(iTh) = ( Tfg2 * T2 * wTh ) * ( dF2 + y2 * ( 2.0_DP * dF1 + y2 * dF0 ) )
+        END IF
+      END IF
+    END DO
+  END SUBROUTINE Compute_Is_Integrals_Pair_Row
+
+
+  SUBROUTINE Compute_Is_Integrals_IMD_Row &
+    ( nTh, E_minus_row, E_plus_row, wa_row, InvT, T, T2, T3, eta, eta_prime, xi, IsSmallXi, fg, I0w, I1w, I2w )
+#if defined(WEAKLIB_OMP_OL)
+    !$OMP DECLARE TARGET
+#elif defined(WEAKLIB_OACC)
+    !$ACC ROUTINE SEQ
+#endif
+    ! Evaluates weight-scaled [I_s(E_minus) - I_s(E_plus)] * wa_row(iTh) across
+    ! all nTh angular nodes, compacting active nodes for batched SIMD Fukushima FD.
+    INTEGER,  INTENT(IN)  :: nTh
+    REAL(DP), INTENT(IN)  :: E_minus_row(nTh), E_plus_row(nTh), wa_row(nTh)
+    REAL(DP), INTENT(IN)  :: InvT, T, T2, T3, eta, eta_prime, xi, fg
+    LOGICAL,  INTENT(IN)  :: IsSmallXi
+    REAL(DP), INTENT(OUT) :: I0w(nTh), I1w(nTh), I2w(nTh)
+
+    INTEGER, PARAMETER :: nRowMax = 64
+    INTEGER  :: iTh, nAct, nActP, k, idx
+    INTEGER  :: ActIdx(nRowMax), ActPIdx(nRowMax)
+    REAL(DP) :: Em, ym, yp, MaxEta, I0m, I1m, I2m, I0p, I1p, I2p, wTh
+    REAL(DP) :: ymMin, ypMin, ex, Tfg, Tfg1, Tfg2, dF0i, dF1i, dF2i
+    REAL(DP) :: ym_v(nRowMax), yp_v(nRowMax), z1_v(nRowMax), z2_v(nRowMax)
+    REAL(DP) :: dF0_v(nRowMax), dF1_v(nRowMax), dF2_v(nRowMax)
+    REAL(DP) :: I0m_v(nRowMax), I1m_v(nRowMax), I2m_v(nRowMax)
+
+    MaxEta = MAX( eta, eta_prime )
+
+#if WEAKLIB_FD_INTEGRALS_METHOD == 3
+    IF( nTh <= nRowMax .AND. .NOT. IsSmallXi )THEN
+      DO iTh = 1, nTh
+        I0w(iTh) = 0.0_DP
+        I1w(iTh) = 0.0_DP
+        I2w(iTh) = 0.0_DP
+      END DO
+      IF( fg == 0.0_DP ) RETURN
+
+      nAct  = 0
+      ymMin = HUGE( 1.0_DP )
+      DO iTh = 1, nTh
+        Em = E_minus_row(iTh)
+        IF( Em < 0.0_DP ) CYCLE
+        ym = Em * InvT
+        IF( MaxEta - ym < -745.0_DP ) CYCLE
+        nAct         = nAct + 1
+        ActIdx(nAct) = iTh
+        ym_v(nAct)   = ym
+        IF( ym < ymMin ) ymMin = ym
+      END DO
+      IF( nAct == 0 ) RETURN
+
+      ! Evaluate E_minus across all nAct active nodes.
+      IF( MaxEta - ymMin <= -40.0_DP )THEN
+        IF( eta - ymMin < -745.0_DP ) RETURN
+#if !defined(WEAKLIB_OMP_OL) && !defined(WEAKLIB_OACC)
+        !$OMP SIMD PRIVATE(ym, ex)
+#endif
+        DO k = 1, nAct
+          ym       = ym_v(k)
+          ex       = MERGE( EXP( MAX( eta - ym, -745.0_DP ) ), 0.0_DP, eta - ym >= -745.0_DP )
+          I0m_v(k) = T  * ex
+          I1m_v(k) = T2 * ( 1.0_DP + ym ) * ex
+          I2m_v(k) = T3 * ( 2.0_DP + ym * ( 2.0_DP + ym ) ) * ex
+        END DO
+      ELSE
+        Tfg  = T  * fg
+        Tfg1 = T2 * fg
+        Tfg2 = T3 * fg
+#if !defined(WEAKLIB_OMP_OL) && !defined(WEAKLIB_OACC)
+        !$OMP SIMD
+#endif
+        DO k = 1, nAct
+          z1_v(k) = eta       - ym_v(k)
+          z2_v(k) = eta_prime - ym_v(k)
+        END DO
+        CALL F012z_Pair_Row_Fukushima( nAct, z1_v(1:nAct), z2_v(1:nAct), xi, dF0_v(1:nAct), dF1_v(1:nAct), dF2_v(1:nAct) )
+#if !defined(WEAKLIB_OMP_OL) && !defined(WEAKLIB_OACC)
+        !$OMP SIMD PRIVATE(ym, dF0i, dF1i, dF2i)
+#endif
+        DO k = 1, nAct
+          ym       = ym_v(k)
+          dF0i     = dF0_v(k)
+          dF1i     = dF1_v(k)
+          dF2i     = dF2_v(k)
+          I0m_v(k) = Tfg  * dF0i
+          I1m_v(k) = Tfg1 * ( dF1i + ym * dF0i )
+          I2m_v(k) = Tfg2 * ( dF2i + ym * ( 2.0_DP * dF1i + ym * dF0i ) )
+        END DO
+        IF( ABS( xi ) < 0.5_DP )THEN
+          DO k = 1, nAct
+            IF( z1_v(k) <= -40.0_DP .AND. z2_v(k) <= -40.0_DP )THEN
+              IF( z1_v(k) < -745.0_DP )THEN
+                I0m_v(k) = 0.0_DP
+                I1m_v(k) = 0.0_DP
+                I2m_v(k) = 0.0_DP
+              ELSE
+                ym       = ym_v(k)
+                ex       = EXP( z1_v(k) )
+                I0m_v(k) = T  * ex
+                I1m_v(k) = T2 * ( 1.0_DP + ym ) * ex
+                I2m_v(k) = T3 * ( 2.0_DP + ym * ( 2.0_DP + ym ) ) * ex
+              END IF
+            END IF
+          END DO
+        END IF
+      END IF
+
+      ! Compact active E_plus nodes and subtract their contribution.
+      nActP = 0
+      ypMin = HUGE( 1.0_DP )
+      DO k = 1, nAct
+        idx = ActIdx(k)
+        yp  = E_plus_row(idx) * InvT
+        IF( MaxEta - yp < -745.0_DP ) CYCLE
+        nActP          = nActP + 1
+        ActPIdx(nActP) = k
+        yp_v(nActP)    = yp
+        IF( yp < ypMin ) ypMin = yp
+      END DO
+
+      IF( nActP > 0 )THEN
+        IF( MaxEta - ypMin <= -40.0_DP )THEN
+          IF( eta - ypMin >= -745.0_DP )THEN
+            DO k = 1, nActP
+              yp  = yp_v(k)
+              ex  = MERGE( EXP( MAX( eta - yp, -745.0_DP ) ), 0.0_DP, eta - yp >= -745.0_DP )
+              idx = ActPIdx(k)
+              I0m_v(idx) = I0m_v(idx) - T  * ex
+              I1m_v(idx) = I1m_v(idx) - T2 * ( 1.0_DP + yp ) * ex
+              I2m_v(idx) = I2m_v(idx) - T3 * ( 2.0_DP + yp * ( 2.0_DP + yp ) ) * ex
+            END DO
+          END IF
+        ELSE
+          Tfg  = T  * fg
+          Tfg1 = T2 * fg
+          Tfg2 = T3 * fg
+#if !defined(WEAKLIB_OMP_OL) && !defined(WEAKLIB_OACC)
+          !$OMP SIMD
+#endif
+          DO k = 1, nActP
+            z1_v(k) = eta       - yp_v(k)
+            z2_v(k) = eta_prime - yp_v(k)
+          END DO
+          CALL F012z_Pair_Row_Fukushima( nActP, z1_v(1:nActP), z2_v(1:nActP), xi, &
+                                         dF0_v(1:nActP), dF1_v(1:nActP), dF2_v(1:nActP) )
+          DO k = 1, nActP
+            yp  = yp_v(k)
+            idx = ActPIdx(k)
+            IF( ABS( xi ) < 0.5_DP .AND. z1_v(k) <= -40.0_DP .AND. z2_v(k) <= -40.0_DP )THEN
+              IF( z1_v(k) >= -745.0_DP )THEN
+                ex = EXP( z1_v(k) )
+                I0m_v(idx) = I0m_v(idx) - T  * ex
+                I1m_v(idx) = I1m_v(idx) - T2 * ( 1.0_DP + yp ) * ex
+                I2m_v(idx) = I2m_v(idx) - T3 * ( 2.0_DP + yp * ( 2.0_DP + yp ) ) * ex
+              END IF
+            ELSE
+              dF0i = dF0_v(k)
+              dF1i = dF1_v(k)
+              dF2i = dF2_v(k)
+              I0m_v(idx) = I0m_v(idx) - Tfg  * dF0i
+              I1m_v(idx) = I1m_v(idx) - Tfg1 * ( dF1i + yp * dF0i )
+              I2m_v(idx) = I2m_v(idx) - Tfg2 * ( dF2i + yp * ( 2.0_DP * dF1i + yp * dF0i ) )
+            END IF
+          END DO
+        END IF
+      END IF
+
+      DO k = 1, nAct
+        idx      = ActIdx(k)
+        wTh      = wa_row(idx)
+        I0w(idx) = I0m_v(k) * wTh
+        I1w(idx) = I1m_v(k) * wTh
+        I2w(idx) = I2m_v(k) * wTh
+      END DO
+      RETURN
+    END IF
+#endif
+
+    DO iTh = 1, nTh
+      Em = E_minus_row(iTh)
+      IF( Em < 0.0_DP )THEN
+        I0w(iTh) = 0.0_DP
+        I1w(iTh) = 0.0_DP
+        I2w(iTh) = 0.0_DP
+        CYCLE
+      END IF
+      ym = Em * InvT
+      IF( MaxEta - ym < -745.0_DP )THEN
+        I0w(iTh) = 0.0_DP
+        I1w(iTh) = 0.0_DP
+        I2w(iTh) = 0.0_DP
+        CYCLE
+      END IF
+      CALL Compute_Is_Integrals_Pre( ym, T, T2, T3, eta, eta_prime, xi, IsSmallXi, fg, I0m, I1m, I2m )
+      yp = E_plus_row(iTh) * InvT
+      IF( MaxEta - yp < -745.0_DP )THEN
+        I0p = 0.0_DP
+        I1p = 0.0_DP
+        I2p = 0.0_DP
+      ELSE
+        CALL Compute_Is_Integrals_Pre( yp, T, T2, T3, eta, eta_prime, xi, IsSmallXi, fg, I0p, I1p, I2p )
+      END IF
+      wTh      = wa_row(iTh)
+      I0w(iTh) = ( I0m - I0p ) * wTh
+      I1w(iTh) = ( I1m - I1p ) * wTh
+      I2w(iTh) = ( I2m - I2p ) * wTh
+    END DO
+  END SUBROUTINE Compute_Is_Integrals_IMD_Row
+
+
+  PURE FUNCTION Eval_f_gamma( z ) RESULT( res )
+#if defined(WEAKLIB_OMP_OL)
+    !$OMP DECLARE TARGET
+#elif defined(WEAKLIB_OACC)
+    !$ACC ROUTINE SEQ
+#endif
     REAL(DP), INTENT(IN) :: z
     REAL(DP) :: res
 
-    IF (z > ExponentLimit) THEN
-      res = EXP(-z)                  ! Avoid overflow in exp(z)
-    ELSE IF (z < -ExponentLimit) THEN
-      res = - 1.0d0                  ! Avoid overflow in exp(-z)
+    IF( z > 745.0_DP )THEN
+      res = 0.0_DP
+    ELSE IF( z > ExponentLimit )THEN
+      res = EXP( -z )
+    ELSE IF( z < -ExponentLimit )THEN
+      res = -1.0_DP
     ELSE
-      res = 1.0d0 / (EXP(z) - 1.0d0) ! Exact definition
+      res = 1.0_DP / ( EXP( z ) - 1.0_DP )
     END IF
-
-  END FUNCTION f_gamma
-
-  END SUBROUTINE Compute_Is_Integrals
+  END FUNCTION Eval_f_gamma
 
   !================================================================================
   ! Helper Functions for Fermi-Dirac Integrals (Eq. 8, Eq. 9, Eq. 10)

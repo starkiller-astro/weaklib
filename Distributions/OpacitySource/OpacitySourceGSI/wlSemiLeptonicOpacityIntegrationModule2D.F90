@@ -126,19 +126,31 @@ SUBROUTINE CC2D_PrepareCall( ReactionIndex, Enu, T, Mul, Mun, Mup, ml, massn, ma
   ! Particle-2/3/4 mapping, identical to Opacity_CC_2D's dispatch
   SELECT CASE(ReactionIndex)
   CASE (1)           ! nu + n -> l- + p
-    CD%Mass2 = massn;  CD%Mass4 = massp
-    CD%U2    = Un;     CD%U4    = Up
-    CD%Mu2   = Mun;    CD%Mu3   = Mul;    CD%Mu4 = Mup
+    CD%Mass2 = massn
+    CD%Mass4 = massp
+    CD%U2    = Un
+    CD%U4    = Up
+    CD%Mu2   = Mun
+    CD%Mu3   = Mul
+    CD%Mu4   = Mup
     anti     = 1.0d0
   CASE (2)           ! nubar + p -> l+ + n  (anti-lepton: Mu3 = -Mul)
-    CD%Mass2 = massp;  CD%Mass4 = massn
-    CD%U2    = Up;     CD%U4    = Un
-    CD%Mu2   = Mup;    CD%Mu3   = -Mul;   CD%Mu4 = Mun
+    CD%Mass2 = massp
+    CD%Mass4 = massn
+    CD%U2    = Up
+    CD%U4    = Un
+    CD%Mu2   = Mup
+    CD%Mu3   = -Mul
+    CD%Mu4   = Mun
     anti     = -1.0d0
   CASE (3, 4)        ! inverse neutron decay / neutron decay
-    CD%Mass2 = massp;  CD%Mass4 = massn
-    CD%U2    = Up;     CD%U4    = Un
-    CD%Mu2   = Mup;    CD%Mu3   = Mul;    CD%Mu4 = Mun
+    CD%Mass2 = massp
+    CD%Mass4 = massn
+    CD%U2    = Up
+    CD%U4    = Un
+    CD%Mu2   = Mup
+    CD%Mu3   = Mul
+    CD%Mu4   = Mun
     anti     = -1.0d0
   CASE DEFAULT
     CD%HasPhaseSpace = .FALSE.

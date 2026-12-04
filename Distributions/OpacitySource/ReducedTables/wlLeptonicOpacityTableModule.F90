@@ -4,7 +4,9 @@ MODULE wlLeptonicOpacityTableModule
   USE, INTRINSIC :: ISO_FORTRAN_ENV, ONLY: INT64
   USE, INTRINSIC :: IEEE_ARITHMETIC, ONLY: IEEE_IS_FINITE
   USE wlInterpolationUtilitiesModule, ONLY: Index1D,Linear
-  USE wlLeptonicTableSourceModule, ONLY: LeptonicTablesReady,SourceFields,SourceShape,SourceAxisOffset,SourceOffset,SourceAxes,SourceValues
+  USE wlLeptonicTableSourceModule, ONLY: &
+    LeptonicTablesReady, SourceFields, SourceShape, &
+    SourceAxisOffset, SourceOffset, SourceAxes, SourceValues
   IMPLICIT NONE
   PRIVATE
   INTEGER :: MixedSlot(3)=0
@@ -14,8 +16,10 @@ MODULE wlLeptonicOpacityTableModule
 #elif defined(WEAKLIB_OACC)
     !$ACC DECLARE CREATE(LogTemperature,ChemicalCoordinate,MixedPrimitive,EnergyOrigin,MixedSlot)
 #endif
-  PUBLIC :: PrepareMixedLeptonTables,FinalizeMixedLeptonTables,LookupMixedLeptonKernels,LookupMixedLeptonKernelGrid,MinimumLeptonEnergy
-  PUBLIC :: OccupationScale
+  PUBLIC :: &
+    PrepareMixedLeptonTables, FinalizeMixedLeptonTables, &
+    LookupMixedLeptonKernels, LookupMixedLeptonKernelGrid, &
+    MinimumLeptonEnergy, OccupationScale
 CONTAINS
   SUBROUTINE FinalizeMixedLeptonTables
     MixedSlot=0
@@ -276,7 +280,7 @@ CONTAINS
             D=A-B
             IF(HaveScale)THEN
               CALL BlockedKernelValue(F,1,Nodes,IT,UT,A-Shift,B-Shift,D,Reverse,Val,PointOK, &
-                LogMagnitudeScale_Option=LogMagScale)
+                MagnitudeScale_Option=MagnitudeScale_Option,LogMagnitudeScale_Option=LogMagScale)
             ELSE
               CALL BlockedKernelValue(F,1,Nodes,IT,UT,A-Shift,B-Shift,D,Reverse,Val,PointOK)
             END IF
@@ -306,20 +310,31 @@ CONTAINS
     REAL(DP),INTENT(out) :: Value,Secant
     INTEGER,INTENT(out) :: IX
     LOGICAL,INTENT(out) :: OK
-    INTEGER :: N
-    REAL(DP) :: H,U,L,R
-    N=SIZE(ChemicalCoordinate);Value=0.0_DP;Secant=0.0_DP;IX=0;OK=.FALSE.
+    INTEGER :: N,SF,I1,I2
+    REAL(DP) :: H,U,L,R,XMin
+    N=SIZE(ChemicalCoordinate)
+    Value=0.0_DP
+    Secant=0.0_DP
+    IX=0
+    OK=.FALSE.
     IF(X>ChemicalCoordinate(N))RETURN
-    IX=MAX(1,Index1D(MAX(X,ChemicalCoordinate(1)),ChemicalCoordinate,N))
+    SF=MixedSlot(F)
+    I1=Nodes(1)
+    I2=Nodes(2)
+    XMin=ChemicalCoordinate(1)
+    IF(X<XMin)THEN
+      Value=Linear(MixedPrimitive(I1,I2,IT,1,M,SF),MixedPrimitive(I1,I2,IT+1,1,M,SF),UT)
+      OK=IEEE_IS_FINITE(Value)
+      RETURN
+    END IF
+    IX=MAX(1,Index1D(X,ChemicalCoordinate,N))
     H=ChemicalCoordinate(IX+1)-ChemicalCoordinate(IX)
-    U=(MAX(X,ChemicalCoordinate(1))-ChemicalCoordinate(IX))/H
-    L=Linear(MixedPrimitive(Nodes(1),Nodes(2),IT,IX,M,MixedSlot(F)),MixedPrimitive(Nodes(1),Nodes(2),IT+1,IX,M,MixedSlot(F)),UT)
-    R=Linear(MixedPrimitive(Nodes(1),Nodes(2),IT,IX+1,M,MixedSlot(F)),MixedPrimitive(Nodes(1),Nodes(2),IT+1,IX+1,M,MixedSlot(F)),UT)
+    U=(X-ChemicalCoordinate(IX))/H
+    L=Linear(MixedPrimitive(I1,I2,IT,IX,M,SF),MixedPrimitive(I1,I2,IT+1,IX,M,SF),UT)
+    R=Linear(MixedPrimitive(I1,I2,IT,IX+1,M,SF),MixedPrimitive(I1,I2,IT+1,IX+1,M,SF),UT)
     Value=Linear(L,R,U)
-    IF(X>=ChemicalCoordinate(1))Secant=Linear( &
-      MixedPrimitive(Nodes(1),Nodes(2),IT,IX+1,M,MixedSlot(F))-MixedPrimitive(Nodes(1),Nodes(2),IT,IX,M,MixedSlot(F)), &
-      MixedPrimitive(Nodes(1),Nodes(2),IT+1,IX+1,M,MixedSlot(F))-MixedPrimitive(Nodes(1),Nodes(2),IT+1,IX,M,MixedSlot(F)),UT)/H
-    IF(X<ChemicalCoordinate(1))IX=0
+    ! By linearity of Linear(..., UT), Linear(P(IT,IX+1)-P(IT,IX), P(IT+1,IX+1)-P(IT+1,IX), UT) == R - L.
+    Secant=(R-L)/H
     OK=IEEE_IS_FINITE(Value) .AND. IEEE_IS_FINITE(Secant)
   END SUBROUTINE PrimitiveCell
 
@@ -340,8 +355,11 @@ CONTAINS
     LOGICAL,INTENT(out) :: OK
     INTEGER :: IA,IB
     REAL(DP) :: A,B,D,LA,LB,MA,MB,SA,VA,SB,VB,MeanSlope,R,Boundary,Term1,Term2,LogFactor
-    REAL(DP) :: LogSA,LogSB,LogVB,Suppression,LogScale,ZA,ZB,LogDenA,LogDenB
-    Value=0.0_DP; A=MAX(XA,XB); B=MIN(XA,XB); D=ABS(Affinity)
+    REAL(DP) :: LogSA,LogSB,LogVB,BaseSupp,Suppression,LogScale,ZA,ZB,LogDenA,LogDenB,InvDenA,InvDenB
+    Value=0.0_DP
+    A=MAX(XA,XB)
+    B=MIN(XA,XB)
+    D=ABS(Affinity)
     CALL PrimitiveCell(F,M,Nodes,IT,UT,A,LA,MA,IA,OK)
     IF(.NOT.OK)RETURN
     CALL PrimitiveCell(F,M,Nodes,IT,UT,B,LB,MB,IB,OK)
@@ -368,13 +386,61 @@ CONTAINS
         END IF
         LogScale=LOG(MagnitudeScale_Option)
       END IF
-      ZA=EXP(-ABS(A)); LogDenA=LOG(1.0_DP+ZA); LogSA=MIN(A,0.0_DP)-LogDenA
-      ZB=EXP(-ABS(B)); LogDenB=LOG(1.0_DP+ZB); LogSB=MIN(B,0.0_DP)-LogDenB; LogVB=-MAX(B,0.0_DP)-LogDenB
-      Suppression=MIN(Affinity,0.0_DP)-Reverse*Affinity+LogScale
+      BaseSupp=MIN(Affinity,0.0_DP)-Reverse*Affinity
+      Suppression=BaseSupp+LogScale
+      ! Fast linear-range path: avoids LOG(1+Z), LOG(R), and duplicate EXP calls
+      ! when all factors stay well inside IEEE DP normal range (|arg| < 200)
+      ! and the result is safely above subnormal underflow (> 1e-200); otherwise
+      ! falls through to the exact log-space formula below.
+      IF(ABS(A)<200.0_DP .AND. ABS(B)<200.0_DP .AND. ABS(Suppression)<200.0_DP)THEN
+        IF(LA==0.0_DP .AND. MeanSlope==0.0_DP)THEN
+          Value=0.0_DP
+          OK=.TRUE.
+          RETURN
+        END IF
+        IF(ABS(A)>=38.0_DP)THEN
+          SA=MERGE(1.0_DP,EXP(A),A>=0.0_DP)
+        ELSE
+          ZA=EXP(-ABS(A))
+          InvDenA=1.0_DP/(1.0_DP+ZA)
+          SA=MERGE(1.0_DP,ZA,A>=0.0_DP)*InvDenA
+        END IF
+        IF(ABS(B)>=38.0_DP)THEN
+          IF(B>=0.0_DP)THEN
+            SB=1.0_DP
+            VB=EXP(-B)
+          ELSE
+            SB=EXP(B)
+            VB=1.0_DP
+          END IF
+        ELSE
+          ZB=EXP(-ABS(B))
+          InvDenB=1.0_DP/(1.0_DP+ZB)
+          SB=MERGE(1.0_DP,ZB,B>=0.0_DP)*InvDenB
+          VB=MERGE(ZB,1.0_DP,B>=0.0_DP)*InvDenB
+        END IF
+        IF(BaseSupp==0.0_DP .AND. PRESENT(MagnitudeScale_Option))THEN
+          Value=(LA*SA*VB+(MeanSlope*R)*SB)*MagnitudeScale_Option
+        ELSE
+          Value=(LA*SA*VB+(MeanSlope*R)*SB)*EXP(Suppression)
+        END IF
+        IF(Value>1.0e-200_DP .AND. IEEE_IS_FINITE(Value))THEN
+          OK=.TRUE.
+          RETURN
+        END IF
+        Value=0.0_DP
+      END IF
+      ZA=EXP(-ABS(A))
+      LogDenA=LOG(1.0_DP+ZA)
+      LogSA=MIN(A,0.0_DP)-LogDenA
+      ZB=EXP(-ABS(B))
+      LogDenB=LOG(1.0_DP+ZB)
+      LogSB=MIN(B,0.0_DP)-LogDenB
+      LogVB=-MAX(B,0.0_DP)-LogDenB
       Term1=ScaledValue(LA,LogSA+LogVB+Suppression)
       Term2=ScaledValue(MeanSlope,LogSB+LOG(R)+Suppression)
       Value=Term1+Term2
-      OK=Value>=0.0_DP.AND.IEEE_IS_FINITE(Value)
+      OK=Value>=0.0_DP .AND. IEEE_IS_FINITE(Value)
       RETURN
     END IF
     CALL LogisticPair(A,SA,VA)
@@ -456,7 +522,9 @@ CONTAINS
     !$ACC ROUTINE SEQ
 #endif
     REAL(DP),INTENT(in) :: X
-    IF(X<1.0e-3_DP)THEN
+    IF(X>=38.0_DP)THEN
+      V=1.0_DP
+    ELSE IF(X<1.0e-3_DP)THEN
       V=X*(1.0_DP-X*(0.5_DP-X*(1.0_DP/6.0_DP-X*(1.0_DP/24.0_DP-X*(1.0_DP/120.0_DP-X/720.0_DP)))))
     ELSE
       V=1.0_DP-EXP(-X)

@@ -18,18 +18,23 @@ MODULE wlSemiLeptonicOpacityModule2D
   USE wlEosConstantsModule, ONLY: pi, Gw_MeV, Vud, hbarc, hbar
   USE wlSemiLeptonicPhysicsModule2D, ONLY: &
     AmpCoeffsType, Calc_AmpCoeffs, Calc_Ampsq, &
-    Range_pn, Range_pn_D, Ebounds, Ebounds_D, FD, FDPair, gauleg, &
+    Integrate_E3_Row_2D, Integrate_E3_Row_2D_D, &
+    Range_pn, Range_pn_D, Ebounds, Ebounds_D, FD, FD_InvT, FDPair, gauleg, &
     nQuadMax, opacity_unit_factor
-
 
   IMPLICIT NONE
   PRIVATE
+
+  REAL(DP), PARAMETER :: CC2D_OpacityScale = &
+    (Gw_MeV * Vud)**2 / (16.0_DP * pi**5 * hbarc) * opacity_unit_factor
+  REAL(DP), PARAMETER :: CC2D_DecayScale = &
+    (Gw_MeV * Vud)**2 / (32.0_DP * pi**7 * hbarc**3 * hbar)
 
   PUBLIC :: Opacity_CC_2D, Opacity_CC_2D_PrecomputedNodes
   PUBLIC :: AmpCoeffsType, Calc_AmpCoeffs, Calc_Ampsq
   PUBLIC :: Range_pn, Range_pn_D, Ebounds, Ebounds_D, FD, FDPair, gauleg
   PUBLIC :: opacity_unit_factor
-  PUBLIC :: OpacityCC2D
+  PUBLIC :: OpacityCC2D, OpacityCC2D_Spectrum, OpacityCC2D_Reactions
 
 CONTAINS
 
@@ -88,6 +93,108 @@ CONTAINS
   END SUBROUTINE OpacityCC2D
 
 
+
+
+  SUBROUTINE OpacityCC2D_Reactions &
+    ( IncludeCorrections, Enu, T, InvT, MuL, MuN, MuP, &
+      MassL, MassN, MassP, UN, UP, Coeffs1, Coeffs23, nQuad, Nodes, Weights, Absorption, Error )
+
+    ! Evaluate all three method-2 absorption reactions at one neutrino energy Enu
+    ! using caller-precomputed InvT = 1/T and AmpCoeffsType (Coeffs1 for Reaction 1,
+    ! Coeffs23 shared by Reactions 2 and 3). Zero automatic arrays (GPU-safe).
+    INTEGER,             INTENT(in)  :: IncludeCorrections(3), nQuad
+    REAL(DP),            INTENT(in)  :: Enu, T, InvT, MuL, MuN, MuP
+    REAL(DP),            INTENT(in)  :: MassL, MassN, MassP, UN, UP
+    TYPE(AmpCoeffsType), INTENT(in)  :: Coeffs1, Coeffs23
+    REAL(DP),            INTENT(in)  :: Nodes(nQuad), Weights(nQuad)
+    REAL(DP),            INTENT(out) :: Absorption(3)
+    INTEGER,             INTENT(out) :: Error
+#if defined(WEAKLIB_OMP_OL)
+    !$OMP DECLARE TARGET
+#elif defined(WEAKLIB_OACC)
+    !$ACC ROUTINE SEQ
+#endif
+
+    Absorption = 0.0_DP
+    Error = 1
+    IF( Enu <= 0.0_DP ) RETURN
+
+    CALL Integral_2D_Core &
+      ( Enu, T, InvT, MassN, MassL, MassP, UN, UP, MuN, MuL, MuP, &
+        1, IncludeCorrections, Coeffs1, nQuad, Nodes, Weights, Absorption(1) )
+    IF( Absorption(1) < 0.0_DP ) RETURN
+
+    CALL Integral_2D_Core &
+      ( Enu, T, InvT, MassP, MassL, MassN, UP, UN, MuP, -MuL, MuN, &
+        2, IncludeCorrections, Coeffs23, nQuad, Nodes, Weights, Absorption(2) )
+    IF( Absorption(2) < 0.0_DP ) RETURN
+
+    CALL Integral_2D_D_Core &
+      ( Enu, T, InvT, MassP, MassL, MassN, UP, UN, MuP, MuL, MuN, &
+        3, IncludeCorrections, Coeffs23, nQuad, Nodes, Weights, Absorption(3) )
+    IF( Absorption(3) < 0.0_DP ) RETURN
+
+    Error = 0
+  END SUBROUTINE OpacityCC2D_Reactions
+
+
+  SUBROUTINE OpacityCC2D_Spectrum &
+    ( IncludeCorrections, nEnu, Enu, T, MuL, MuN, MuP, &
+      MassL, MassN, MassP, UN, UP, nQuad, Nodes, Weights, Absorption, Error )
+
+    ! Evaluate all three method-2 absorption reactions across the full neutrino
+    ! energy spectrum Enu(1:nEnu) at a fixed thermodynamic state.
+    ! Validates inputs once, computes InvT = 1/T once, and evaluates
+    ! Calc_AmpCoeffs only twice (Reaction 1; shared Reactions 2 and 3).
+    ! All scalar energies/masses/potentials are in MeV; Absorption(1:3,1:nEnu)
+    ! is in cm^-1 before neutrino detailed balance.
+    INTEGER,  INTENT(in)  :: IncludeCorrections(3), nEnu, nQuad
+    REAL(DP), INTENT(in)  :: Enu(nEnu), T, MuL, MuN, MuP
+    REAL(DP), INTENT(in)  :: MassL, MassN, MassP, UN, UP
+    REAL(DP), INTENT(in)  :: Nodes(nQuad), Weights(nQuad)
+    REAL(DP), INTENT(out) :: Absorption(3, nEnu)
+    INTEGER,  INTENT(out) :: Error
+#if defined(WEAKLIB_OMP_OL)
+    !$OMP DECLARE TARGET
+#elif defined(WEAKLIB_OACC)
+    !$ACC ROUTINE SEQ
+#endif
+
+    TYPE(AmpCoeffsType) :: Coeffs1, Coeffs23
+    REAL(DP) :: InvT
+    INTEGER  :: iE
+
+    Absorption = 0.0_DP
+    Error = 1
+    IF( nEnu < 1 .OR. nQuad < 1 .OR. nQuad > nQuadMax .OR. T <= 0.0_DP ) RETURN
+    IF( MIN(MassN, MassP) <= 0.0_DP .OR. MassL < 0.0_DP ) RETURN
+    IF( ANY(IncludeCorrections < 0) .OR. ANY(IncludeCorrections > 1) ) RETURN
+    IF( ANY(Nodes < 0.0_DP) .OR. ANY(Nodes > 1.0_DP) .OR. ANY(Weights < 0.0_DP) ) RETURN
+    IF( ANY(Enu <= 0.0_DP) ) RETURN
+
+    InvT = 1.0_DP / T
+    CALL Calc_AmpCoeffs( MassN, MassP, UN, UP,  1.0_DP, IncludeCorrections, Coeffs1  )
+    CALL Calc_AmpCoeffs( MassP, MassN, UP, UN, -1.0_DP, IncludeCorrections, Coeffs23 )
+
+    DO iE = 1, nEnu
+      CALL Integral_2D_Core &
+        ( Enu(iE), T, InvT, MassN, MassL, MassP, UN, UP, MuN, MuL, MuP, &
+          1, IncludeCorrections, Coeffs1, nQuad, Nodes, Weights, Absorption(1, iE) )
+      IF( Absorption(1, iE) < 0.0_DP ) RETURN
+
+      CALL Integral_2D_Core &
+        ( Enu(iE), T, InvT, MassP, MassL, MassN, UP, UN, MuP, -MuL, MuN, &
+          2, IncludeCorrections, Coeffs23, nQuad, Nodes, Weights, Absorption(2, iE) )
+      IF( Absorption(2, iE) < 0.0_DP ) RETURN
+
+      CALL Integral_2D_D_Core &
+        ( Enu(iE), T, InvT, MassP, MassL, MassN, UP, UN, MuP, MuL, MuN, &
+          3, IncludeCorrections, Coeffs23, nQuad, Nodes, Weights, Absorption(3, iE) )
+      IF( Absorption(3, iE) < 0.0_DP ) RETURN
+    END DO
+    Error = 0
+
+  END SUBROUTINE OpacityCC2D_Spectrum
 
 
 SUBROUTINE Opacity_CC_2D(WhichCorrection, ReactionIndex, Enu, OpaA, xT, xMul, xMun, xMup, &
@@ -186,60 +293,77 @@ SUBROUTINE Integral_2D &
     !$ACC ROUTINE SEQ
 #endif
 
-  REAL(DP) :: P2,xq0_min,xq0_max,E3_min,E3_max,E2_min,E2_max,dE2,dE3
-  REAL(DP) :: InvEnuSq, wE2Scaled, InnerSum
-  INTEGER  :: i, j
-  REAL(DP) :: xamp, E2, E3, E4
-  REAL(DP) :: xf2,xf3,xf4
-  REAL(DP) :: p2min, p2max
   TYPE(AmpCoeffsType) :: Coeffs
 
-  res = 0.0d0
-  CALL Range_pn(Enu, T, Mass2, Mass3, Mass4, U2, U4, Mu2, p2min, p2max)
-  IF( p2min > p2max ) RETURN
-  E2_min = SQRT(p2min**2 + Mass2**2) + U2
-  E2_max = SQRT(p2max**2 + Mass2**2) + U2
-  dE2    = E2_max - E2_min
-  IF( dE2 <= 0.0d0 ) RETURN
-
   CALL Calc_AmpCoeffs( Mass2, Mass4, U2, U4, anti, IncludeCorrections, Coeffs )
-  InvEnuSq = 1.0_DP / Enu**2
+  CALL Integral_2D_Core &
+    ( Enu, T, 1.0_DP / T, Mass2, Mass3, Mass4, U2, U4, Mu2, Mu3, Mu4, &
+      ReactionIndex, IncludeCorrections, Coeffs, nE, xa, wxa, res )
+
+END SUBROUTINE Integral_2D
+
+
+SUBROUTINE Integral_2D_Core &
+  ( Enu, T, InvT, Mass2, Mass3, Mass4, U2, U4, Mu2, Mu3, Mu4, &
+    ReactionIndex, IncludeCorrections, Coeffs, nE, xa, wxa, res )
+
+  REAL(DP), INTENT(IN)  :: Enu, T, InvT, Mass2, Mass3, Mass4, U2, U4, Mu2, Mu3, Mu4
+  INTEGER , INTENT(IN)  :: ReactionIndex, IncludeCorrections(3), nE
+  TYPE(AmpCoeffsType), INTENT(IN) :: Coeffs
+  REAL(DP), INTENT(IN)  :: xa(nE), wxa(nE)   ! Gauss-Legendre nodes/weights on [0,1]
+  REAL(DP), INTENT(OUT) :: res
+#if defined(WEAKLIB_OMP_OL)
+    !$OMP DECLARE TARGET
+#elif defined(WEAKLIB_OACC)
+    !$ACC ROUTINE SEQ
+#endif
+
+  REAL(DP) :: E2f, P2, P2sq, xq0_min, xq0_max, E3_min, E3_max, E2_min, E2_max, dE2, dE3
+  REAL(DP) :: InvEnuSq, wE2Scaled, InnerSum
+  INTEGER  :: i
+  REAL(DP) :: E2, xf2
+  REAL(DP) :: p2min, p2max
+  LOGICAL  :: RowValid
+
+  res = 0.0_DP
+  CALL Range_pn( Enu, T, Mass2, Mass3, Mass4, U2, U4, Mu2, p2min, p2max )
+  IF( p2min > p2max ) RETURN
+  E2_min = SQRT( p2min * p2min + Coeffs%Mass2Sq ) + U2
+  E2_max = SQRT( p2max * p2max + Coeffs%Mass2Sq ) + U2
+  dE2    = E2_max - E2_min
+  IF( dE2 <= 0.0_DP ) RETURN
+
+  InvEnuSq = 1.0_DP / ( Enu * Enu )
 
   ! Loop over incoming particle (i.e. particle 2)
-  DO i=1, nE
-    E2 = xa(i)*dE2 + E2_min
-    P2 = SQRT( MAX( 0.0d0, (E2 - U2)**2 - Mass2**2 ) )
+  DO i = 1, nE
+    E2  = xa(i) * dE2 + E2_min
+    xf2 = FD_InvT( E2, Mu2, InvT )
+    IF( xf2 == 0.0_DP ) CYCLE
+    E2f  = E2 - U2
+    P2sq = MAX( 0.0_DP, E2f * E2f - Coeffs%Mass2Sq )
+    P2   = SQRT( P2sq )
     CALL Ebounds( E2, Enu, T, P2, Mass2, Mass3, Mass4, U2, U4, xq0_min, xq0_max )
     E3_min = Enu - xq0_max
     E3_max = Enu - xq0_min
     dE3    = E3_max - E3_min
-    IF( dE3 <= 0.0d0 ) CYCLE   ! empty kinematic window at this E2
-    xf2 = FD(E2, Mu2, T)
-    IF( xf2 == 0.0_DP ) CYCLE
-    wE2Scaled = xf2 * (wxa(i) * dE2) * dE3 * InvEnuSq
-    InnerSum  = 0.0_DP
-  ! Loop over outgoing particle (i.e. particle 3)
-    DO j=1,nE
-      E3 = xa(j)*dE3 + E3_min
-      E4 = Enu + E2 - E3
-      CALL Calc_ampsq( Enu, E2, E3, Mass2, Mass3, Mass4, U2, U4, ReactionIndex, IncludeCorrections, Coeffs, xamp)
-      IF( xamp < 0.0_DP )THEN
-        res = -1.0_DP
-        RETURN
-      END IF
-      ! FD(-E,-mu,T) is the vacancy, without subtracting from one.
-      xf3 = FD(-E3, -Mu3, T)
-      xf4 = FD(-E4, -Mu4, T)
-      InnerSum = InnerSum + (xf3 * xf4 * xamp * wxa(j))
-    END DO
+    IF( dE3 <= 0.0_DP ) CYCLE   ! empty kinematic window at this E2
+    wE2Scaled = xf2 * ( wxa(i) * dE2 ) * dE3 * InvEnuSq
+    CALL Integrate_E3_Row_2D &
+      ( Enu, E2, E2f, P2, P2sq, E3_min, dE3, Mass2, Mass3, Mass4, U2, U4, Mu3, Mu4, InvT, &
+        ReactionIndex, IncludeCorrections, Coeffs, nE, xa, wxa, InnerSum, RowValid )
+    IF( .NOT. RowValid )THEN
+      res = -1.0_DP
+      RETURN
+    END IF
     res = res + wE2Scaled * InnerSum
   END DO
 
-  ! This is in 1/cm
-  res = res*(Gw_MeV*Vud)**2/16.0d0/(pi**5)/hbarc
-  res = MAX( 0.0d0, res*opacity_unit_factor )
+  ! Output in cm^-1
+  res = MAX( 0.0_DP, res * CC2D_OpacityScale )
 
-END SUBROUTINE Integral_2D
+END SUBROUTINE Integral_2D_Core
+
 
 SUBROUTINE Integral_2D_D &
   ( Enu, T, Mass2, Mass3, Mass4, U2, U4, Mu2, Mu3, Mu4, anti, &
@@ -255,68 +379,86 @@ SUBROUTINE Integral_2D_D &
     !$ACC ROUTINE SEQ
 #endif
 
-  REAL(DP) :: P2,xq0_min,xq0_max,E3_min,E3_max,E2_min,E2_max,dE2,dE3
-  REAL(DP) :: InvEnuSq, wE2Scaled, InnerSum, Occ2
-  INTEGER :: i,j
-  REAL(DP) :: xamp
-  REAL(DP) :: E2, E3, E4
-  REAL(DP) :: xf2,xf3,xf4, xb2,xb3,xb4
-  REAL(DP) :: p2min, p2max, p4max
   TYPE(AmpCoeffsType) :: Coeffs
 
-  res = 0.0d0
-  CALL Range_pn_D(Enu, T, Mass2, Mass3, Mass4, U2, U4, Mu2, Mu4, ReactionIndex, p2min, p2max, p4max)
-  IF( p2min > p2max ) RETURN
-  E2_min = SQRT(p2min**2 + Mass2**2) + U2
-  E2_max = SQRT(p2max**2 + Mass2**2) + U2
-  dE2    = E2_max - E2_min
-  IF( dE2 <= 0.0d0 ) RETURN
-
   CALL Calc_AmpCoeffs( Mass2, Mass4, U2, U4, anti, IncludeCorrections, Coeffs )
-  InvEnuSq = 1.0_DP / Enu**2
+  CALL Integral_2D_D_Core &
+    ( Enu, T, 1.0_DP / T, Mass2, Mass3, Mass4, U2, U4, Mu2, Mu3, Mu4, &
+      ReactionIndex, IncludeCorrections, Coeffs, nE, xa, wxa, res )
+
+END SUBROUTINE Integral_2D_D
+
+
+SUBROUTINE Integral_2D_D_Core &
+  ( Enu, T, InvT, Mass2, Mass3, Mass4, U2, U4, Mu2, Mu3, Mu4, &
+    ReactionIndex, IncludeCorrections, Coeffs, nE, xa, wxa, res )
+
+  REAL(DP), INTENT(IN)  :: Enu, T, InvT, Mass2, Mass3, Mass4, U2, U4, Mu2, Mu3, Mu4
+  INTEGER , INTENT(IN)  :: ReactionIndex, IncludeCorrections(3), nE
+  TYPE(AmpCoeffsType), INTENT(IN) :: Coeffs
+  REAL(DP), INTENT(IN)  :: xa(nE), wxa(nE)   ! Gauss-Legendre nodes/weights on [0,1]
+  REAL(DP), INTENT(OUT) :: res
+#if defined(WEAKLIB_OMP_OL)
+    !$OMP DECLARE TARGET
+#elif defined(WEAKLIB_OACC)
+    !$ACC ROUTINE SEQ
+#endif
+
+  REAL(DP) :: E2f, P2, P2sq, xq0_min, xq0_max, E3_min, E3_max, E2_min, E2_max, dE2, dE3
+  REAL(DP) :: InvEnuSq, wE2Scaled, InnerSum, Occ2
+  INTEGER  :: i
+  REAL(DP) :: E2
+  REAL(DP) :: p2min, p2max, p4max
+  LOGICAL  :: RowValid
+
+  res = 0.0_DP
+  ! For Reaction 3 (inverse decay), E3 >= Mass3 always; if FD(Mass3, Mu3, T) underflows to 0
+  ! then every quadrature node has zero weight.
+  IF( ReactionIndex == 3 .AND. ( Mass3 - Mu3 ) * InvT > 745.0_DP ) RETURN
+  CALL Range_pn_D( Enu, T, Mass2, Mass3, Mass4, U2, U4, Mu2, Mu4, ReactionIndex, p2min, p2max, p4max )
+  IF( p2min > p2max ) RETURN
+  E2_min = SQRT( p2min * p2min + Coeffs%Mass2Sq ) + U2
+  E2_max = SQRT( p2max * p2max + Coeffs%Mass2Sq ) + U2
+  dE2    = E2_max - E2_min
+  IF( dE2 <= 0.0_DP ) RETURN
+
+  InvEnuSq = 1.0_DP / ( Enu * Enu )
 
   ! Loop over incoming particle (i.e. particle 2)
-  DO i=1, nE
-    E2 = xa(i)*dE2 + E2_min
-    P2 = SQRT( MAX( 0.0d0, (E2-U2)**2 - Mass2**2 ) )
+  DO i = 1, nE
+    E2 = xa(i) * dE2 + E2_min
+    IF( ReactionIndex == 3 )THEN
+      Occ2 = FD_InvT( E2, Mu2, InvT )
+    ELSE
+      Occ2 = FD_InvT( -E2, -Mu2, InvT )
+    END IF
+    IF( Occ2 == 0.0_DP ) CYCLE
+    E2f  = E2 - U2
+    P2sq = MAX( 0.0_DP, E2f * E2f - Coeffs%Mass2Sq )
+    P2   = SQRT( P2sq )
     CALL Ebounds_D( E2, Enu, T, P2, Mass2, Mass3, Mass4, U2, U4, Mu3, p4max, ReactionIndex, xq0_min, xq0_max )
     E3_min = xq0_min - Enu
     E3_max = xq0_max - Enu
     dE3    = E3_max - E3_min
-    IF( dE3 <= 0.0d0 ) CYCLE   ! empty kinematic window at this E2
-    CALL FDPair(E2, Mu2, T, xf2, xb2)
-    Occ2 = MERGE(xf2, xb2, ReactionIndex == 3)
-    IF( Occ2 == 0.0_DP ) CYCLE
-    wE2Scaled = Occ2 * (wxa(i) * dE2) * dE3 * InvEnuSq
-    InnerSum  = 0.0_DP
-  ! Loop over outgoing particle (i.e. particle 3)
-    DO j=1,nE
-      E3 = xa(j)*dE3 + E3_min
-      E4 = Enu + E3 + E2
-      CALL Calc_ampsq(Enu, E2, -E3, Mass2, Mass3, Mass4, U2, U4, ReactionIndex, IncludeCorrections, Coeffs, xamp)
-      IF( xamp < 0.0_DP )THEN
-        res = -1.0_DP
-        RETURN
-      END IF
-      CALL FDPair(E3, Mu3, T, xf3, xb3)
-      CALL FDPair(E4, Mu4, T, xf4, xb4)
-      IF(ReactionIndex.eq.3) THEN ! inverse decay
-        InnerSum = InnerSum + (xf3 * xb4 * xamp * wxa(j))
-      ELSE IF(ReactionIndex.eq.4) THEN ! n decay, *blocking of neutrinos is not added*
-        InnerSum = InnerSum + (xb3 * xf4 * xamp * wxa(j))
-      END IF
-    END DO
+    IF( dE3 <= 0.0_DP ) CYCLE   ! empty kinematic window at this E2
+    IF( ReactionIndex == 3 .AND. ( E3_min - Mu3 ) * InvT > 745.0_DP ) CYCLE
+    wE2Scaled = Occ2 * ( wxa(i) * dE2 ) * dE3 * InvEnuSq
+    CALL Integrate_E3_Row_2D_D &
+      ( Enu, E2, E2f, P2, P2sq, E3_min, dE3, Mass2, Mass3, Mass4, U2, U4, Mu3, Mu4, InvT, &
+        ReactionIndex, IncludeCorrections, Coeffs, nE, xa, wxa, InnerSum, RowValid )
+    IF( .NOT. RowValid )THEN
+      res = -1.0_DP
+      RETURN
+    END IF
     res = res + wE2Scaled * InnerSum
   END DO
 
-  IF(ReactionIndex.eq.3) THEN
-  ! This is in 1/cm
-    res = res*(Gw_MeV*Vud)**2/16.0d0/(pi**5)/hbarc
-    res = MAX( 0.0d0, res*opacity_unit_factor )
-  ELSE IF(ReactionIndex.eq.4) THEN
-    res = res*(Gw_MeV*Vud)**2/32.0d0/(pi**7)*Enu**2/hbarc**3/hbar
+  IF( ReactionIndex == 3 )THEN
+    res = MAX( 0.0_DP, res * CC2D_OpacityScale )
+  ELSE IF( ReactionIndex == 4 )THEN
+    res = res * CC2D_DecayScale * ( Enu * Enu )
   END IF
 
-END SUBROUTINE Integral_2D_D
+END SUBROUTINE Integral_2D_D_Core
 
 END MODULE wlSemiLeptonicOpacityModule2D

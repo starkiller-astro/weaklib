@@ -268,7 +268,9 @@ CONTAINS
 
       IF ( d_i >= SizeTs ) THEN
         Error = 13
+#if !defined(WEAKLIB_OMP_OL) && !defined(WEAKLIB_OACC)
         WRITE(*,*) X, X_a, X_b, i_a, i_b
+#endif
       ENDIF
     END IF
 
@@ -695,7 +697,9 @@ CONTAINS
 
       IF ( d_i >= SizeTs ) THEN
         Error = 13
+#if !defined(WEAKLIB_OMP_OL) && !defined(WEAKLIB_OACC)
         WRITE(*,*) X, X_a, X_b, i_a, i_b
+#endif
       ENDIF
     END IF
 
@@ -1121,7 +1125,9 @@ CONTAINS
 
       IF ( d_i >= SizeTs ) THEN
         Error = 13
+#if !defined(WEAKLIB_OMP_OL) && !defined(WEAKLIB_OACC)
         WRITE(*,*) X, X_a, X_b, i_a, i_b
+#endif
       ENDIF
     END IF
 
