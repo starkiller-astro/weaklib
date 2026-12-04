@@ -55,6 +55,11 @@ CONTAINS
     REAL(DP), INTENT(in) :: Nodes(nE), Weights(nE)
     REAL(DP), INTENT(out) :: Opacity
     INTEGER, INTENT(out) :: Error
+#if defined(WEAKLIB_OMP_OL)
+    !$OMP DECLARE TARGET
+#elif defined(WEAKLIB_OACC)
+    !$ACC ROUTINE SEQ
+#endif
 
     Opacity = 0.0_DP
     Error = 1
@@ -181,8 +186,8 @@ SUBROUTINE Integral_2D &
     !$ACC ROUTINE SEQ
 #endif
 
-  REAL(DP) :: P2,xq0_min,xq0_max,E3_min,E3_max,E2_min,E2_max
-  REAL(DP) :: wE2, wE3
+  REAL(DP) :: P2,xq0_min,xq0_max,E3_min,E3_max,E2_min,E2_max,dE2,dE3
+  REAL(DP) :: InvEnuSq, wE2Scaled, InnerSum
   INTEGER  :: i, j
   REAL(DP) :: xamp, E2, E3, E4
   REAL(DP) :: xf2,xf3,xf4
@@ -194,23 +199,28 @@ SUBROUTINE Integral_2D &
   IF( p2min > p2max ) RETURN
   E2_min = SQRT(p2min**2 + Mass2**2) + U2
   E2_max = SQRT(p2max**2 + Mass2**2) + U2
+  dE2    = E2_max - E2_min
+  IF( dE2 <= 0.0d0 ) RETURN
 
   CALL Calc_AmpCoeffs( Mass2, Mass4, U2, U4, anti, IncludeCorrections, Coeffs )
+  InvEnuSq = 1.0_DP / Enu**2
 
   ! Loop over incoming particle (i.e. particle 2)
   DO i=1, nE
-    E2 = xa(i)*(E2_max - E2_min) + E2_min
-    wE2 = wxa(i)*(E2_max - E2_min)
+    E2 = xa(i)*dE2 + E2_min
     P2 = SQRT( MAX( 0.0d0, (E2 - U2)**2 - Mass2**2 ) )
     CALL Ebounds( E2, Enu, T, P2, Mass2, Mass3, Mass4, U2, U4, xq0_min, xq0_max )
     E3_min = Enu - xq0_max
     E3_max = Enu - xq0_min
-    IF( E3_max - E3_min <= 0.0d0 ) CYCLE   ! empty kinematic window at this E2
+    dE3    = E3_max - E3_min
+    IF( dE3 <= 0.0d0 ) CYCLE   ! empty kinematic window at this E2
     xf2 = FD(E2, Mu2, T)
+    IF( xf2 == 0.0_DP ) CYCLE
+    wE2Scaled = xf2 * (wxa(i) * dE2) * dE3 * InvEnuSq
+    InnerSum  = 0.0_DP
   ! Loop over outgoing particle (i.e. particle 3)
     DO j=1,nE
-      E3 = xa(j)*(E3_max - E3_min) + E3_min
-      wE3 = wxa(j)*(E3_max - E3_min)
+      E3 = xa(j)*dE3 + E3_min
       E4 = Enu + E2 - E3
       CALL Calc_ampsq( Enu, E2, E3, Mass2, Mass3, Mass4, U2, U4, ReactionIndex, IncludeCorrections, Coeffs, xamp)
       IF( xamp < 0.0_DP )THEN
@@ -220,8 +230,9 @@ SUBROUTINE Integral_2D &
       ! FD(-E,-mu,T) is the vacancy, without subtracting from one.
       xf3 = FD(-E3, -Mu3, T)
       xf4 = FD(-E4, -Mu4, T)
-      res = res + xf2*xf3*xf4*xamp*wE2*wE3/Enu**2
+      InnerSum = InnerSum + (xf3 * xf4 * xamp * wxa(j))
     END DO
+    res = res + wE2Scaled * InnerSum
   END DO
 
   ! This is in 1/cm
@@ -244,8 +255,8 @@ SUBROUTINE Integral_2D_D &
     !$ACC ROUTINE SEQ
 #endif
 
-  REAL(DP) :: P2,xq0_min,xq0_max,E3_min,E3_max,E2_min,E2_max
-  REAL(DP) :: wE2, wE3
+  REAL(DP) :: P2,xq0_min,xq0_max,E3_min,E3_max,E2_min,E2_max,dE2,dE3
+  REAL(DP) :: InvEnuSq, wE2Scaled, InnerSum, Occ2
   INTEGER :: i,j
   REAL(DP) :: xamp
   REAL(DP) :: E2, E3, E4
@@ -258,23 +269,29 @@ SUBROUTINE Integral_2D_D &
   IF( p2min > p2max ) RETURN
   E2_min = SQRT(p2min**2 + Mass2**2) + U2
   E2_max = SQRT(p2max**2 + Mass2**2) + U2
+  dE2    = E2_max - E2_min
+  IF( dE2 <= 0.0d0 ) RETURN
 
   CALL Calc_AmpCoeffs( Mass2, Mass4, U2, U4, anti, IncludeCorrections, Coeffs )
+  InvEnuSq = 1.0_DP / Enu**2
 
   ! Loop over incoming particle (i.e. particle 2)
   DO i=1, nE
-    E2 = xa(i)*(E2_max - E2_min) + E2_min
-    wE2 = wxa(i)*(E2_max - E2_min)
+    E2 = xa(i)*dE2 + E2_min
     P2 = SQRT( MAX( 0.0d0, (E2-U2)**2 - Mass2**2 ) )
     CALL Ebounds_D( E2, Enu, T, P2, Mass2, Mass3, Mass4, U2, U4, Mu3, p4max, ReactionIndex, xq0_min, xq0_max )
     E3_min = xq0_min - Enu
     E3_max = xq0_max - Enu
-    IF( E3_max - E3_min <= 0.0d0 ) CYCLE   ! empty kinematic window at this E2
+    dE3    = E3_max - E3_min
+    IF( dE3 <= 0.0d0 ) CYCLE   ! empty kinematic window at this E2
     CALL FDPair(E2, Mu2, T, xf2, xb2)
+    Occ2 = MERGE(xf2, xb2, ReactionIndex == 3)
+    IF( Occ2 == 0.0_DP ) CYCLE
+    wE2Scaled = Occ2 * (wxa(i) * dE2) * dE3 * InvEnuSq
+    InnerSum  = 0.0_DP
   ! Loop over outgoing particle (i.e. particle 3)
     DO j=1,nE
-      E3 = xa(j)*(E3_max - E3_min) + E3_min
-      wE3 = wxa(j)*(E3_max - E3_min)
+      E3 = xa(j)*dE3 + E3_min
       E4 = Enu + E3 + E2
       CALL Calc_ampsq(Enu, E2, -E3, Mass2, Mass3, Mass4, U2, U4, ReactionIndex, IncludeCorrections, Coeffs, xamp)
       IF( xamp < 0.0_DP )THEN
@@ -284,11 +301,12 @@ SUBROUTINE Integral_2D_D &
       CALL FDPair(E3, Mu3, T, xf3, xb3)
       CALL FDPair(E4, Mu4, T, xf4, xb4)
       IF(ReactionIndex.eq.3) THEN ! inverse decay
-        res = res + xf2*xf3*xb4*xamp*wE2*wE3/Enu**2
+        InnerSum = InnerSum + (xf3 * xb4 * xamp * wxa(j))
       ELSE IF(ReactionIndex.eq.4) THEN ! n decay, *blocking of neutrinos is not added*
-        res = res + xb2*xb3*xf4*xamp*wE2*wE3/Enu**2
+        InnerSum = InnerSum + (xb3 * xf4 * xamp * wxa(j))
       END IF
     END DO
+    res = res + wE2Scaled * InnerSum
   END DO
 
   IF(ReactionIndex.eq.3) THEN

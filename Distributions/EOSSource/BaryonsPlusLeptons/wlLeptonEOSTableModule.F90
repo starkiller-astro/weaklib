@@ -1,7 +1,5 @@
 MODULE wlLeptonEOSTableModule
 
-
-  USE MPI, ONLY: MPI_Abort, MPI_COMM_WORLD
   USE wlKindModule, ONLY: dp
   USE wlEosConstantsModule, ONLY: &
     ergmev, cm3fm3, kmev, kmev_inv, rmu, pi, hbarc_Default => hbarc
@@ -325,8 +323,8 @@ CONTAINS
     IF (istat .ne. 0) THEN
       WRITE(*,*) 'Cannot open HelmTable % table.dat!'
       BLOCK
+        USE MPI, ONLY: MPI_Abort, MPI_COMM_WORLD
         INTEGER :: AbortStatus
-        ! This existing fatal branch must terminate all MPI ranks.
         CALL MPI_Abort( MPI_COMM_WORLD, 1, AbortStatus )
       END BLOCK
     ENDIF

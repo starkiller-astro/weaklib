@@ -1,7 +1,5 @@
 MODULE wlGeneralLeptonScatteringModuleThornadoInterface
 
-
-  USE MPI, ONLY: MPI_Abort, MPI_COMM_WORLD
   USE wlKindModule,         ONLY: dp
   USE wlEosConstantsModule, ONLY: &
     pi, Gw_MeV, hbarc, sin2W, me, mmu, cvel
@@ -453,12 +451,15 @@ CONTAINS
     CASE(34); iDistinct = i_IMD_p
 
     CASE DEFAULT
-      WRITE(*,*) 'Error: Unrecognized ProcessIndex: ', ProcessIndex
+      iDistinct = 0
+#if !defined(WEAKLIB_OMP_OL) && !defined(WEAKLIB_OACC)
       BLOCK
+        USE MPI, ONLY: MPI_Abort, MPI_COMM_WORLD
         INTEGER :: AbortStatus
-        ! This existing fatal branch must terminate all MPI ranks.
+        WRITE(*,*) 'Error: Unrecognized ProcessIndex: ', ProcessIndex
         CALL MPI_Abort( MPI_COMM_WORLD, 1, AbortStatus )
       END BLOCK
+#endif
     END SELECT
 
   END SUBROUTINE SelectiDistinctFromProcessIndex

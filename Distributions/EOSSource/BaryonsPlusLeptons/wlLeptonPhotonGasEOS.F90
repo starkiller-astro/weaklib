@@ -1,7 +1,5 @@
 MODULE wlLeptonPhotonGasEOS
 
-
-  USE MPI, ONLY: MPI_Abort, MPI_COMM_WORLD
   USE wlKindModule, ONLY: dp
   USE wlLeptonEOSTableModule, ONLY: &
     HelmTableType, ComputeClassicalPairScales, nPairDensityTerms
@@ -307,12 +305,14 @@ CONTAINS
         Error_Option = 1
         RETURN
       END IF
+#if !defined(WEAKLIB_OMP_OL) && !defined(WEAKLIB_OACC)
       BLOCK
+        USE MPI, ONLY: MPI_Abort, MPI_COMM_WORLD
         INTEGER :: AbortStatus
         WRITE(*,'(A)') 'LeptonGasEOS: density or temperature is too high for the table'
-        ! This existing fatal branch must terminate all MPI ranks.
         CALL MPI_Abort( MPI_COMM_WORLD, 1, AbortStatus )
       END BLOCK
+#endif
       RETURN
 
     ENDIF
@@ -601,11 +601,13 @@ CONTAINS
       WRITE(*,*) HelmState % pele  , HelmState % eele, HelmState % sele
       WRITE(*,*) iat, jat, df_d, -df_t, yL
       WRITE(*,*) HelmTable % nPointsDen, HelmTable % nPointsTemp
+#if !defined(WEAKLIB_OMP_OL) && !defined(WEAKLIB_OACC)
       BLOCK
+        USE MPI, ONLY: MPI_Abort, MPI_COMM_WORLD
         INTEGER :: AbortStatus
-        ! This existing fatal branch must terminate all MPI ranks.
         CALL MPI_Abort( MPI_COMM_WORLD, 1, AbortStatus )
       END BLOCK
+#endif
 
       ! Or if you do not want to STOP perhaps set everything to zero?
       ! But negative pressures is a bad sign
@@ -657,7 +659,8 @@ CONTAINS
     REAL(DP),INTENT(out)::EnergyDerivative
     INTEGER,INTENT(out)::Error
     REAL(DP)::NetNumber
-    Error=0;EnergyDerivative=0.0_DP
+    Error = 0
+    EnergyDerivative = 0.0_DP
     IF(SignedYL==0.0_DP)RETURN
     NetNumber=(Density/rmu)*SignedYL
     IF(NetNumber==0.0_DP)THEN

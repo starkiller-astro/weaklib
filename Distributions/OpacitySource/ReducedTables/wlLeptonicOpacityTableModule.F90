@@ -1,6 +1,5 @@
 MODULE wlLeptonicOpacityTableModule
 
-  USE MPI, ONLY: MPI_Abort, MPI_COMM_WORLD
   USE wlKindModule, ONLY: DP
   USE, INTRINSIC :: ISO_FORTRAN_ENV, ONLY: INT64
   USE, INTRINSIC :: IEEE_ARITHMETIC, ONLY: IEEE_IS_FINITE
@@ -15,7 +14,7 @@ MODULE wlLeptonicOpacityTableModule
 #elif defined(WEAKLIB_OACC)
     !$ACC DECLARE CREATE(LogTemperature,ChemicalCoordinate,MixedPrimitive,EnergyOrigin,MixedSlot)
 #endif
-  PUBLIC :: PrepareMixedLeptonTables,FinalizeMixedLeptonTables,LookupMixedLeptonKernels,MinimumLeptonEnergy
+  PUBLIC :: PrepareMixedLeptonTables,FinalizeMixedLeptonTables,LookupMixedLeptonKernels,LookupMixedLeptonKernelGrid,MinimumLeptonEnergy
   PUBLIC :: OccupationScale
 CONTAINS
   SUBROUTINE FinalizeMixedLeptonTables
@@ -35,6 +34,7 @@ CONTAINS
   END SUBROUTINE FinalizeMixedLeptonTables
 
   SUBROUTINE PrepareMixedLeptonTables(Error_Option)
+    USE MPI, ONLY: MPI_Abort, MPI_COMM_WORLD
     USE wlEOSConstantsModule, ONLY: me,mmu
     INTEGER, INTENT(OUT), OPTIONAL :: Error_Option
     INTEGER :: NE,NT,NH,ID,F,I,J,K,H,O,NF,First,SF
@@ -190,7 +190,7 @@ CONTAINS
       Shift=EnergyOrigin(Nodes(1),Nodes(2),MixedSlot(F))/T
       K=0.0_DP
       DO M=1,NumberMoments
-        CALL BlockedKernelValue(F,M,Nodes,IT,UT,A-Shift,B-Shift,D,Reverse,K(M),OK,MagnitudeScale_Option)
+        CALL BlockedKernelValue(F,M,Nodes,IT,UT,A-Shift,B-Shift,D,Reverse,K(M),OK,MagnitudeScale_Option=MagnitudeScale_Option)
         IF(.NOT.OK)EXIT
       END DO
       IF(.NOT.OK)CYCLE
@@ -199,6 +199,99 @@ CONTAINS
       Used(J)=ALL(IEEE_IS_FINITE(Phi(J,:)))
     END DO
   END SUBROUTINE LookupMixedLeptonKernels
+
+  SUBROUTINE LookupMixedLeptonKernelGrid(EnergyMeV,T,MuE,MuM,Enabled,Kernel,OK,MagnitudeScale_Option)
+    ! Evaluate the zeroth-moment LFE, LFC and IMD forward kernels over the full
+    ! (NE, NE) energy grid at a single thermodynamic state (T, MuE, MuM) in MeV.
+    ! Hoists temperature-cell lookup, MuE/T, MuM/T and LOG(MagnitudeScale) once
+    ! per grid evaluation and traverses MixedPrimitive in stride-1 order.
+#if defined(WEAKLIB_OMP_OL)
+    !$OMP DECLARE TARGET
+#elif defined(WEAKLIB_OACC)
+    !$ACC ROUTINE SEQ
+#endif
+    REAL(DP),INTENT(in) :: EnergyMeV(:),T,MuE,MuM
+    LOGICAL,INTENT(in)  :: Enabled(3)
+    REAL(DP),INTENT(inout) :: Kernel(:,:,:,:)
+    LOGICAL,INTENT(out) :: OK
+    REAL(DP),INTENT(in),OPTIONAL :: MagnitudeScale_Option
+
+    INTEGER  :: NE,NT,IT,F,SF,I1,I2,iCh,Nodes(2)
+    REAL(DP) :: LT,UT,InvT,MuE_T,MuM_T,LogMagScale,Omega_T,Shift,Charge,Reverse,A,B,D,Val
+    LOGICAL  :: HaveScale,ZeroScale,PointOK
+
+    DO F=1,3
+      IF(Enabled(F))Kernel(:,:,:,F)=0.0_DP
+    END DO
+    OK=.FALSE.
+    IF(.NOT.ANY(Enabled))THEN
+      OK=.TRUE.
+      RETURN
+    END IF
+    IF(.NOT.LeptonicTablesReady .OR. T<=0.0_DP)RETURN
+    NT=SIZE(LogTemperature); NE=SIZE(MixedPrimitive,1)
+    IF(SIZE(EnergyMeV)/=NE .OR. ANY(SHAPE(Kernel)/=[NE,NE,2,3]))RETURN
+    LT=LOG(T)
+    IF(LT<LogTemperature(1) .OR. LT>LogTemperature(NT))RETURN
+    HaveScale=PRESENT(MagnitudeScale_Option)
+    ZeroScale=.FALSE.
+    LogMagScale=0.0_DP
+    IF(HaveScale)THEN
+      IF(MagnitudeScale_Option<0.0_DP)RETURN
+      IF(MagnitudeScale_Option==0.0_DP)THEN
+        ZeroScale=.TRUE.
+      ELSE
+        LogMagScale=LOG(MagnitudeScale_Option)
+      END IF
+    END IF
+    IT=MAX(1,Index1D(LT,LogTemperature,NT))
+    UT=(LT-LogTemperature(IT))/(LogTemperature(IT+1)-LogTemperature(IT))
+    InvT=1.0_DP/T
+    MuE_T=MuE*InvT
+    MuM_T=MuM*InvT
+
+    DO F=1,3
+      IF(.NOT.Enabled(F))CYCLE
+      SF=MixedSlot(F)
+      IF(SF==0)RETURN
+      IF(ZeroScale)CYCLE
+      Reverse=MERGE(1.0_DP,0.0_DP,F==2)
+      DO I2=1,NE
+        DO I1=1,NE
+          Nodes=[I1,I2]
+          IF(F==3)THEN
+            Omega_T=(EnergyMeV(I1)+EnergyMeV(I2))*InvT
+          ELSE
+            Omega_T=(EnergyMeV(I1)-EnergyMeV(I2))*InvT
+          END IF
+          Shift=EnergyOrigin(I1,I2,SF)*InvT
+          DO iCh=1,2
+            IF(F==2)THEN
+              Charge=MERGE(-1.0_DP,1.0_DP,iCh==1)
+            ELSE
+              Charge=MERGE(1.0_DP,-1.0_DP,iCh==1)
+            END IF
+            A=Charge*MuE_T
+            B=Charge*MuM_T-Omega_T
+            D=A-B
+            IF(HaveScale)THEN
+              CALL BlockedKernelValue(F,1,Nodes,IT,UT,A-Shift,B-Shift,D,Reverse,Val,PointOK, &
+                LogMagnitudeScale_Option=LogMagScale)
+            ELSE
+              CALL BlockedKernelValue(F,1,Nodes,IT,UT,A-Shift,B-Shift,D,Reverse,Val,PointOK)
+            END IF
+            IF(.NOT.PointOK .OR. .NOT.IEEE_IS_FINITE(Val))RETURN
+            IF(F==2)THEN
+              Kernel(I2,I1,iCh,F)=Val
+            ELSE
+              Kernel(I1,I2,iCh,F)=Val
+            END IF
+          END DO
+        END DO
+      END DO
+    END DO
+    OK=.TRUE.
+  END SUBROUTINE LookupMixedLeptonKernelGrid
 
 
 
@@ -230,7 +323,7 @@ CONTAINS
     OK=IEEE_IS_FINITE(Value) .AND. IEEE_IS_FINITE(Secant)
   END SUBROUTINE PrimitiveCell
 
-  SUBROUTINE BlockedKernelValue(F,M,Nodes,IT,UT,XA,XB,Affinity,Reverse,Value,OK,MagnitudeScale_Option)
+  SUBROUTINE BlockedKernelValue(F,M,Nodes,IT,UT,XA,XB,Affinity,Reverse,Value,OK,MagnitudeScale_Option,LogMagnitudeScale_Option)
 #if defined(WEAKLIB_OMP_OL)
     !$OMP DECLARE TARGET
 #elif defined(WEAKLIB_OACC)
@@ -238,16 +331,16 @@ CONTAINS
 #endif
     INTEGER,INTENT(in) :: F,M,Nodes(2),IT
     REAL(DP),INTENT(in) :: UT,XA,XB,Affinity,Reverse
-    ! Optional existing native kernel unit factor. Applying it in the
-    ! same logarithmic product as charged-lepton blocking preserves
-    ! representable native rates when the unconverted kernel underflows.
+    ! Optional existing native kernel unit factor (or its precomputed log).
+    ! Applying it in the same logarithmic product as charged-lepton blocking
+    ! preserves representable native rates when the unconverted kernel underflows.
     ! PrimitiveCell secants are part of the rate VALUE, not material derivatives.
-    REAL(DP),INTENT(in),OPTIONAL :: MagnitudeScale_Option
+    REAL(DP),INTENT(in),OPTIONAL :: MagnitudeScale_Option,LogMagnitudeScale_Option
     REAL(DP),INTENT(out) :: Value
     LOGICAL,INTENT(out) :: OK
     INTEGER :: IA,IB
     REAL(DP) :: A,B,D,LA,LB,MA,MB,SA,VA,SB,VB,MeanSlope,R,Boundary,Term1,Term2,LogFactor
-    REAL(DP) :: LogSA,LogSB,LogVB,Suppression
+    REAL(DP) :: LogSA,LogSB,LogVB,Suppression,LogScale,ZA,ZB,LogDenA,LogDenB
     Value=0.0_DP; A=MAX(XA,XB); B=MIN(XA,XB); D=ABS(Affinity)
     CALL PrimitiveCell(F,M,Nodes,IT,UT,A,LA,MA,IA,OK)
     IF(.NOT.OK)RETURN
@@ -263,16 +356,21 @@ CONTAINS
     END IF
     R=1.0_DP
     IF(D>0.0_DP)R=D/OneMinusExpMinus(D)
-    IF(PRESENT(MagnitudeScale_Option))THEN
-      OK=.FALSE.
-      IF(MagnitudeScale_Option<0.0_DP)RETURN
-      IF(MagnitudeScale_Option==0.0_DP)THEN
-        OK=.TRUE.
-        RETURN
+    IF(PRESENT(LogMagnitudeScale_Option) .OR. PRESENT(MagnitudeScale_Option))THEN
+      IF(PRESENT(LogMagnitudeScale_Option))THEN
+        LogScale=LogMagnitudeScale_Option
+      ELSE
+        OK=.FALSE.
+        IF(MagnitudeScale_Option<0.0_DP)RETURN
+        IF(MagnitudeScale_Option==0.0_DP)THEN
+          OK=.TRUE.
+          RETURN
+        END IF
+        LogScale=LOG(MagnitudeScale_Option)
       END IF
-      CALL LogisticPair(A,SA,VA,LogOccupation_Option=LogSA)
-      CALL LogisticPair(B,SB,VB,LogOccupation_Option=LogSB,LogVacancy_Option=LogVB)
-      Suppression=MIN(Affinity,0.0_DP)-Reverse*Affinity+LOG(MagnitudeScale_Option)
+      ZA=EXP(-ABS(A)); LogDenA=LOG(1.0_DP+ZA); LogSA=MIN(A,0.0_DP)-LogDenA
+      ZB=EXP(-ABS(B)); LogDenB=LOG(1.0_DP+ZB); LogSB=MIN(B,0.0_DP)-LogDenB; LogVB=-MAX(B,0.0_DP)-LogDenB
+      Suppression=MIN(Affinity,0.0_DP)-Reverse*Affinity+LogScale
       Term1=ScaledValue(LA,LogSA+LogVB+Suppression)
       Term2=ScaledValue(MeanSlope,LogSB+LOG(R)+Suppression)
       Value=Term1+Term2

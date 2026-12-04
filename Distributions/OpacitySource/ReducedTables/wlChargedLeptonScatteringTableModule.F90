@@ -1,6 +1,5 @@
 MODULE wlChargedLeptonScatteringTableModule
 
-  USE MPI, ONLY: MPI_Abort, MPI_COMM_WORLD
   USE wlKindModule, ONLY: DP
   USE, INTRINSIC :: ISO_FORTRAN_ENV, ONLY: INT64
   USE wlLeptonicTableSourceModule, ONLY: SourceFields,SourceShape,SourceAxisOffset,SourceOffset,SourceAxes,SourceValues
@@ -25,6 +24,7 @@ MODULE wlChargedLeptonScatteringTableModule
 #endif
   PUBLIC :: PrepareChargedLeptonScatteringTables,FinalizeChargedLeptonScatteringTables
   PUBLIC :: InterpolateElectronScatteringTable,InterpolateMuonScatteringTable
+  PUBLIC :: InterpolateElectronScatteringTable_Point,InterpolateMuonScatteringTable_Point
 CONTAINS
   SUBROUTINE FinalizeChargedLeptonScatteringTables
     ScatteringSlot=0
@@ -50,6 +50,7 @@ CONTAINS
   END SUBROUTINE FinalizeChargedLeptonScatteringTables
 
   SUBROUTINE PrepareChargedLeptonScatteringTables(Error_Option)
+    USE MPI, ONLY: MPI_Abort, MPI_COMM_WORLD
     INTEGER, INTENT(OUT), OPTIONAL :: Error_Option
     INTEGER :: NE,NT,NXi,NH,I,J,K,H,Q,L,F,O,IP,IM,EtaCount,Family,ID,FourthProcess,NF,First,SF
     INTEGER(INT64) :: Address,StrideT,StrideXi
@@ -369,4 +370,144 @@ CONTAINS
     END DO
     END DO
   END SUBROUTINE InterpolateMuonScatteringTable
+
+
+  SUBROUTINE InterpolateElectronScatteringTable_Point( T, Mu, Phi, FailureCode, MagnitudeScale_Option )
+    ! Single-point, device-callable and thread-safe electron scattering table
+    ! lookup over the upper triangle (I <= J) of the energy grid.
+#if defined(WEAKLIB_OMP_OL)
+    !$OMP DECLARE TARGET
+#elif defined(WEAKLIB_OACC)
+    !$ACC ROUTINE SEQ
+#endif
+    REAL(DP),       INTENT(in)           :: T, Mu
+    REAL(DP),       INTENT(out)          :: Phi(:,:,:)
+    INTEGER(INT64), INTENT(out)          :: FailureCode
+    REAL(DP),       INTENT(in), OPTIONAL :: MagnitudeScale_Option
+
+    INTEGER  :: IT, IH, Swap, I, J, C, S, NE, NT, NH, NC, Slot
+    REAL(DP) :: UT, UH, L, H, V(4), ScaleVal
+
+    Phi         = 0.0_DP
+    FailureCode = 0_INT64
+    NE = SIZE( Phi, 1 )
+    NC = SIZE( Phi, 3 )
+    NT = SIZE( LogTemperature )
+    NH = SIZE( ChemicalCoordinate )
+    Slot = ScatteringSlot(1)
+
+    ScaleVal = 1.0_DP
+    IF ( PRESENT( MagnitudeScale_Option ) ) ScaleVal = MagnitudeScale_Option
+
+    IF ( T <= 0.0_DP .OR. Slot == 0 ) THEN
+      FailureCode = 1_INT64
+      RETURN
+    END IF
+    L = LOG( T )
+    H = LOG( 1.0_DP + ABS( Mu ) / T )
+    IF ( L < LogTemperature(1) .OR. L > LogTemperature(NT) .OR. H > ChemicalCoordinate(NH) ) THEN
+      FailureCode = 1_INT64
+      RETURN
+    END IF
+
+    IT   = MAX( 1, Index1D( L, LogTemperature, NT ) )
+    IH   = MAX( 1, Index1D( H, ChemicalCoordinate, NH ) )
+    UT   = ( L - LogTemperature(IT) ) / ( LogTemperature(IT+1) - LogTemperature(IT) )
+    UH   = ( H - ChemicalCoordinate(IH) ) / ( ChemicalCoordinate(IH+1) - ChemicalCoordinate(IH) )
+    Swap = MERGE( 1, 0, Mu < 0.0_DP )
+
+    DO J = 1, NE
+      DO I = 1, J
+        V = 0.0_DP
+        DO C = 1, MIN( 3, NC )
+          CALL LinearInterp2D_4DArray_2DAligned_Point &
+            ( I, J, IT, IH, UT, UH, 0.0_DP, LogNumberKernel(:,:,:,:,C,Slot), V(C) )
+        END DO
+        IF ( NC == 4 ) V(4) = V(3) + FourthCurrentRatio(1) * ( V(2) - V(1) )
+        DO C = 1, NC
+          S = C
+          IF ( Swap == 1 ) S = MERGE( C + 1, C - 1, MOD( C, 2 ) == 1 )
+          Phi(I,J,C) = ScaleVal * V(S)
+        END DO
+      END DO
+    END DO
+  END SUBROUTINE InterpolateElectronScatteringTable_Point
+
+
+  SUBROUTINE InterpolateMuonScatteringTable_Point( T, Mu, Phi, FailureCode, MagnitudeScale )
+    ! Single-point, device-callable and thread-safe muon scattering table
+    ! lookup over the upper triangle (I <= J) of the energy grid.
+#if defined(WEAKLIB_OMP_OL)
+    !$OMP DECLARE TARGET
+#elif defined(WEAKLIB_OACC)
+    !$ACC ROUTINE SEQ
+#endif
+    REAL(DP),       INTENT(in)  :: T, Mu, MagnitudeScale
+    REAL(DP),       INTENT(out) :: Phi(:,:,:)
+    INTEGER(INT64), INTENT(out) :: FailureCode
+
+    INTEGER  :: IT, IH, Swap, I, J, C, S, NE, NT, NH, NS, Slot
+    REAL(DP) :: UT, UH, L, H, V(4), F, Eta, InvT, Xp, Xm, OccP, OccM, Z, Native, LogScale
+
+    Phi         = 0.0_DP
+    FailureCode = 0_INT64
+    NE = SIZE( Phi, 1 )
+    NS = SIZE( Phi, 3 )
+    NT = SIZE( LogTemperature )
+    NH = SIZE( ChemicalCoordinate )
+    Slot = ScatteringSlot(2)
+
+    IF ( T <= 0.0_DP .OR. Slot == 0 ) THEN
+      FailureCode = 1_INT64
+      RETURN
+    END IF
+    L = LOG( T )
+    H = LOG( 1.0_DP + ABS( Mu ) / T )
+    IF ( L < LogTemperature(1) .OR. L > LogTemperature(NT) .OR. H > ChemicalCoordinate(NH) ) THEN
+      FailureCode = 1_INT64
+      RETURN
+    END IF
+
+    IT   = MAX( 1, Index1D( L, LogTemperature, NT ) )
+    IH   = MAX( 1, Index1D( H, ChemicalCoordinate, NH ) )
+    UT   = ( L - LogTemperature(IT) ) / ( LogTemperature(IT+1) - LogTemperature(IT) )
+    UH   = ( H - ChemicalCoordinate(IH) ) / ( ChemicalCoordinate(IH+1) - ChemicalCoordinate(IH) )
+    Swap = MERGE( 1, 0, Mu < 0.0_DP )
+    InvT = 1.0_DP / T
+    Eta  = ABS( Mu ) * InvT
+
+    DO J = 1, NE
+      DO I = 1, J
+        V = 0.0_DP
+        DO C = 1, 3
+          CALL LinearInterp2D_4DArray_2DAligned_Point &
+            ( I, J, IT, IH, UT, UH, 0.0_DP, LogNumberKernel(:,:,:,:,C,Slot), V(C) )
+        END DO
+        V(4) = V(3) + FourthCurrentRatio(2) * ( V(2) - V(1) )
+
+        Xp   =  Eta - EnergyOrigin(I,J,Slot) * InvT
+        Xm   = -Eta - EnergyOrigin(I,J,Slot) * InvT
+        Z    = EXP( -ABS( Xp ) )
+        OccP = MERGE( 1.0_DP, Z, Xp >= 0.0_DP ) / ( 1.0_DP + Z )
+        Z    = EXP( -ABS( Xm ) )
+        OccM = MERGE( 1.0_DP, Z, Xm >= 0.0_DP ) / ( 1.0_DP + Z )
+        F    = OccP + OccM
+        IF ( MAX( Xp, Xm ) < -600.0_DP ) THEN
+          LogScale = MAX( Xp, Xm ) + LOG( 1.0_DP + EXP( -ABS( Xp - Xm ) ) )
+        ELSE
+          LogScale = 0.0_DP
+        END IF
+
+        DO S = 1, NS
+          C = MERGE( 3, 4, MOD( S, 2 ) == 1 )
+          IF ( S == 3 ) C = 1
+          IF ( S == 4 ) C = 2
+          IF ( Swap == 1 ) C = MERGE( C + 1, C - 1, MOD( C, 2 ) == 1 )
+          Native = F * V(C)
+          IF ( MAX( Xp, Xm ) < -600.0_DP .AND. V(C) > 0.0_DP ) Native = EXP( LOG( V(C) ) + LogScale )
+          Phi(I,J,S) = MagnitudeScale * Native
+        END DO
+      END DO
+    END DO
+  END SUBROUTINE InterpolateMuonScatteringTable_Point
 END MODULE wlChargedLeptonScatteringTableModule

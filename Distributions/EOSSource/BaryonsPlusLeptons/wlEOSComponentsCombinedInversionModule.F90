@@ -1,7 +1,5 @@
 MODULE wlEOSComponentsCombinedInversionModule
 
-
-  USE MPI, ONLY: MPI_Abort, MPI_COMM_WORLD
   USE wlEOSComponentsThermodynamicsModule, ONLY: CombinedEOSPlaneCacheType
   USE wlKindModule, ONLY: &
     dp
@@ -163,9 +161,9 @@ CONTAINS
 
       IF( .NOT. ANY( ValidStateMask_Option ) )THEN
         BLOCK
+          USE MPI, ONLY: MPI_Abort, MPI_COMM_WORLD
           INTEGER :: AbortStatus
           WRITE(*,'(A)') 'InitializeEOSComponentsInversion: no valid EOS states'
-          ! This existing fatal branch must terminate all MPI ranks.
           CALL MPI_Abort( MPI_COMM_WORLD, 1, AbortStatus )
         END BLOCK
       END IF

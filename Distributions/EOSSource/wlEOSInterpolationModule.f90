@@ -1,7 +1,5 @@
 MODULE wlEOSInterpolationModule
 
-
-  USE MPI, ONLY: MPI_Abort, MPI_COMM_WORLD
   USE wlKindModule,                 ONLY: &
     dp
   USE wlInterpolationModule,        ONLY: &
@@ -507,8 +505,8 @@ CONTAINS
     CASE DEFAULT
       WRITE (*,*) "Invalid Axis", Axis
       BLOCK
+        USE MPI, ONLY: MPI_Abort, MPI_COMM_WORLD
         INTEGER :: AbortStatus
-        ! This existing fatal branch must terminate all MPI ranks.
         CALL MPI_Abort( MPI_COMM_WORLD, 1, AbortStatus )
       END BLOCK
 
