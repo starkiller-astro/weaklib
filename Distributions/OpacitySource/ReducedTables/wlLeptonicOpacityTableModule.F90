@@ -2,7 +2,7 @@ MODULE wlLeptonicOpacityTableModule
 
   USE wlKindModule, ONLY: DP
   USE, INTRINSIC :: ISO_FORTRAN_ENV, ONLY: INT64
-  USE, INTRINSIC :: IEEE_ARITHMETIC, ONLY: IEEE_IS_FINITE
+  USE, INTRINSIC :: ISO_FORTRAN_ENV, ONLY: INT64
   USE wlInterpolationUtilitiesModule, ONLY: Index1D,Linear
   USE wlLeptonicTableSourceModule, ONLY: &
     LeptonicTablesReady, SourceFields, SourceShape, &
@@ -21,6 +21,22 @@ MODULE wlLeptonicOpacityTableModule
     LookupMixedLeptonKernels, LookupMixedLeptonKernelGrid, &
     MinimumLeptonEnergy, OccupationScale
 CONTAINS
+
+  PURE ELEMENTAL LOGICAL FUNCTION IsFiniteDP( X )
+#if defined(WEAKLIB_OMP_OL)
+    !$OMP DECLARE TARGET
+#elif defined(WEAKLIB_OACC)
+    !$ACC ROUTINE SEQ
+#endif
+    ! IEEE-754 binary64 finiteness test using integer bit inspection: finite iff
+    ! the 11 exponent bits are not all 1s. Avoids IEEE_ARITHMETIC module globals
+    ! (which Cray Fortran rejects in DECLARE TARGET), avoids FPE traps on NaN,
+    ! and remains valid under -ffast-math.
+    REAL(DP), INTENT(in) :: X
+    INTEGER(INT64), PARAMETER :: ExponentMask = ISHFT( 2047_INT64, 52 )
+
+    IsFiniteDP = ( IAND( TRANSFER( X, 0_INT64 ), ExponentMask ) /= ExponentMask )
+  END FUNCTION IsFiniteDP
   SUBROUTINE FinalizeMixedLeptonTables
     MixedSlot=0
 #if defined(WEAKLIB_OMP_OL)
@@ -200,7 +216,7 @@ CONTAINS
       IF(.NOT.OK)CYCLE
       Phi(J,1)=K(1)
       IF(NumberMoments==2)Phi(J,2)=3.0_DP*(K(1)-K(2))
-      Used(J)=ALL(IEEE_IS_FINITE(Phi(J,:)))
+      Used(J)=ALL(IsFiniteDP(Phi(J,:)))
     END DO
   END SUBROUTINE LookupMixedLeptonKernels
 
@@ -284,7 +300,7 @@ CONTAINS
             ELSE
               CALL BlockedKernelValue(F,1,Nodes,IT,UT,A-Shift,B-Shift,D,Reverse,Val,PointOK)
             END IF
-            IF(.NOT.PointOK .OR. .NOT.IEEE_IS_FINITE(Val))RETURN
+            IF(.NOT.PointOK .OR. .NOT.IsFiniteDP(Val))RETURN
             IF(F==2)THEN
               Kernel(I2,I1,iCh,F)=Val
             ELSE
@@ -324,7 +340,7 @@ CONTAINS
     XMin=ChemicalCoordinate(1)
     IF(X<XMin)THEN
       Value=Linear(MixedPrimitive(I1,I2,IT,1,M,SF),MixedPrimitive(I1,I2,IT+1,1,M,SF),UT)
-      OK=IEEE_IS_FINITE(Value)
+      OK=IsFiniteDP(Value)
       RETURN
     END IF
     IX=MAX(1,Index1D(X,ChemicalCoordinate,N))
@@ -335,7 +351,7 @@ CONTAINS
     Value=Linear(L,R,U)
     ! By linearity of Linear(..., UT), Linear(P(IT,IX+1)-P(IT,IX), P(IT+1,IX+1)-P(IT+1,IX), UT) == R - L.
     Secant=(R-L)/H
-    OK=IEEE_IS_FINITE(Value) .AND. IEEE_IS_FINITE(Secant)
+    OK=IsFiniteDP(Value) .AND. IsFiniteDP(Secant)
   END SUBROUTINE PrimitiveCell
 
   SUBROUTINE BlockedKernelValue(F,M,Nodes,IT,UT,XA,XB,Affinity,Reverse,Value,OK,MagnitudeScale_Option,LogMagnitudeScale_Option)
@@ -424,7 +440,7 @@ CONTAINS
         ELSE
           Value=(LA*SA*VB+(MeanSlope*R)*SB)*EXP(Suppression)
         END IF
-        IF(Value>1.0e-200_DP .AND. IEEE_IS_FINITE(Value))THEN
+        IF(Value>1.0e-200_DP .AND. IsFiniteDP(Value))THEN
           OK=.TRUE.
           RETURN
         END IF
@@ -440,7 +456,7 @@ CONTAINS
       Term1=ScaledValue(LA,LogSA+LogVB+Suppression)
       Term2=ScaledValue(MeanSlope,LogSB+LOG(R)+Suppression)
       Value=Term1+Term2
-      OK=Value>=0.0_DP .AND. IEEE_IS_FINITE(Value)
+      OK=Value>=0.0_DP .AND. IsFiniteDP(Value)
       RETURN
     END IF
     CALL LogisticPair(A,SA,VA)
@@ -458,7 +474,7 @@ CONTAINS
     Term2=SB*(MeanSlope*R)
     IF(B< -600.0_DP)Term2=ScaledValue(MeanSlope*R,B)
     Value=ScaledValue(Term1+Term2,MIN(Affinity,0.0_DP)-Reverse*Affinity)
-    OK=Value>=0.0_DP .AND. IEEE_IS_FINITE(Value)
+    OK=Value>=0.0_DP .AND. IsFiniteDP(Value)
   END SUBROUTINE BlockedKernelValue
 
   SUBROUTINE LogisticPair(X,S,V,LogOccupation_Option,LogVacancy_Option)
