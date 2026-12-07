@@ -1810,7 +1810,7 @@ CONTAINS
   INTEGER :: iP, Error
 
   Error = 0
-  IF( .NOT. ALL( [ SIZE(LogD), SIZE(LogT), SIZE(Ye) ] == SIZE(LogYms) ) )THEN
+  IF( .NOT. ALL( [ SIZE(LogD), SIZE(LogT), SIZE(Ye) ] == SIZE(LogYm) ) )THEN
     Error = 1
     IF( PRESENT( Error_Option ) ) Error_Option = Error
     RETURN
@@ -1822,7 +1822,7 @@ CONTAINS
     !$OMP MAP( from: Interpolant )
 #elif defined(WEAKLIB_OACC)
     !$ACC PARALLEL LOOP GANG VECTOR &
-    !$ACC COPYIN( to: LogD, LogDs, LogT, LogTs, Ye, Yes, LogYm, LogYms, OS, Table ) &
+    !$ACC COPYIN( LogD, LogDs, LogT, LogTs, Ye, Yes, LogYm, LogYms, OS, Table ) &
     !$ACC COPYOUT( Interpolant )
 #elif defined(WEAKLIB_OMP)
     !$OMP PARALLEL DO

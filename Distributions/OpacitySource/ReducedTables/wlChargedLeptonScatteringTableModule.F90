@@ -386,7 +386,8 @@ CONTAINS
     REAL(DP),       INTENT(in), OPTIONAL :: MagnitudeScale_Option
 
     INTEGER  :: IT, IH, Swap, I, J, C, S, NE, NT, NH, NC, Slot
-    REAL(DP) :: UT, UH, L, H, V(4), ScaleVal
+    REAL(DP) :: UT, UH, OmT, OmH, w00, w10, w01, w11, L, H, V(4), ScaleVal
+    REAL(DP), PARAMETER :: Ln10 = LOG( 10.0_DP )
 
     Phi         = 0.0_DP
     FailureCode = 0_INT64
@@ -414,14 +415,22 @@ CONTAINS
     IH   = MAX( 1, Index1D( H, ChemicalCoordinate, NH ) )
     UT   = ( L - LogTemperature(IT) ) / ( LogTemperature(IT+1) - LogTemperature(IT) )
     UH   = ( H - ChemicalCoordinate(IH) ) / ( ChemicalCoordinate(IH+1) - ChemicalCoordinate(IH) )
+    OmT  = 1.0_DP - UT
+    OmH  = 1.0_DP - UH
+    w00  = OmT * OmH * Ln10
+    w10  = UT  * OmH * Ln10
+    w01  = OmT * UH  * Ln10
+    w11  = UT  * UH  * Ln10
     Swap = MERGE( 1, 0, Mu < 0.0_DP )
 
     DO J = 1, NE
       DO I = 1, J
         V = 0.0_DP
         DO C = 1, MIN( 3, NC )
-          CALL LinearInterp2D_4DArray_2DAligned_Point &
-            ( I, J, IT, IH, UT, UH, 0.0_DP, LogNumberKernel(:,:,:,:,C,Slot), V(C) )
+          V(C) = EXP( w00 * LogNumberKernel(I,J,IT,  IH,  C,Slot) &
+                    + w10 * LogNumberKernel(I,J,IT+1,IH,  C,Slot) &
+                    + w01 * LogNumberKernel(I,J,IT,  IH+1,C,Slot) &
+                    + w11 * LogNumberKernel(I,J,IT+1,IH+1,C,Slot) )
         END DO
         IF ( NC == 4 ) V(4) = V(3) + FourthCurrentRatio(1) * ( V(2) - V(1) )
         DO C = 1, NC
@@ -447,7 +456,8 @@ CONTAINS
     INTEGER(INT64), INTENT(out) :: FailureCode
 
     INTEGER  :: IT, IH, Swap, I, J, C, S, NE, NT, NH, NS, Slot
-    REAL(DP) :: UT, UH, L, H, V(4), F, Eta, InvT, Xp, Xm, OccP, OccM, Z, Native, LogScale
+    REAL(DP) :: UT, UH, OmT, OmH, w00, w10, w01, w11, L, H, V(4), F, Eta, InvT, Xp, Xm, OccP, OccM, Z, Native, LogScale
+    REAL(DP), PARAMETER :: Ln10 = LOG( 10.0_DP )
 
     Phi         = 0.0_DP
     FailureCode = 0_INT64
@@ -472,6 +482,12 @@ CONTAINS
     IH   = MAX( 1, Index1D( H, ChemicalCoordinate, NH ) )
     UT   = ( L - LogTemperature(IT) ) / ( LogTemperature(IT+1) - LogTemperature(IT) )
     UH   = ( H - ChemicalCoordinate(IH) ) / ( ChemicalCoordinate(IH+1) - ChemicalCoordinate(IH) )
+    OmT  = 1.0_DP - UT
+    OmH  = 1.0_DP - UH
+    w00  = OmT * OmH * Ln10
+    w10  = UT  * OmH * Ln10
+    w01  = OmT * UH  * Ln10
+    w11  = UT  * UH  * Ln10
     Swap = MERGE( 1, 0, Mu < 0.0_DP )
     InvT = 1.0_DP / T
     Eta  = ABS( Mu ) * InvT
@@ -480,8 +496,10 @@ CONTAINS
       DO I = 1, J
         V = 0.0_DP
         DO C = 1, 3
-          CALL LinearInterp2D_4DArray_2DAligned_Point &
-            ( I, J, IT, IH, UT, UH, 0.0_DP, LogNumberKernel(:,:,:,:,C,Slot), V(C) )
+          V(C) = EXP( w00 * LogNumberKernel(I,J,IT,  IH,  C,Slot) &
+                    + w10 * LogNumberKernel(I,J,IT+1,IH,  C,Slot) &
+                    + w01 * LogNumberKernel(I,J,IT,  IH+1,C,Slot) &
+                    + w11 * LogNumberKernel(I,J,IT+1,IH+1,C,Slot) )
         END DO
         V(4) = V(3) + FourthCurrentRatio(2) * ( V(2) - V(1) )
 

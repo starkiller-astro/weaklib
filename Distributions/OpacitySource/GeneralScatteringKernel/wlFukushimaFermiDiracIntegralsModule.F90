@@ -16,11 +16,57 @@ MODULE wlFukushimaFermiDiracIntegralsModule
   REAL(DP), PARAMETER :: ONE_THIRD_FD    = 1.0_DP / 3.0_DP
   ! For y <= -38, exp(y) < 3.2e-17 so the O(exp(y)) correction to F_k(y) is
   ! below 0.5 ULP in IEEE DP. For y < -745, exp(y) underflows to 0.0_DP.
+  ! For |y| >= 12, exp(-|y|) <= 6.15e-6 so the 4-term Dirichlet series
+  ! sum_{m=1}^4 (-1)^{m-1} exp(-m|y|) / m^{k+1} omits O(exp(-4|y|)/5) <= 2.9e-22
+  ! relative to exp(-|y|) (< 0.002 ULP even after dividing by xi >= 1e-3),
+  ! replacing six rational polynomials and a division with three FMAs per order.
   ! For y >= 46, exp(-y) < 1.06e-20 so even after dividing by xi >= 1e-3 the
   ! omitted non-degenerate reflection F_k(-y) is below IEEE DP roundoff.
   REAL(DP), PARAMETER :: FD_UnderflowCut  = -745.0_DP
   REAL(DP), PARAMETER :: FD_BoltzmannCut  = -38.0_DP
+  REAL(DP), PARAMETER :: FD_Series4Cut    = -12.0_DP
+  REAL(DP), PARAMETER :: FD_Series6Cut    =  -6.0_DP
   REAL(DP), PARAMETER :: FD_DegenerateCut =  46.0_DP
+  REAL(DP), PARAMETER :: FD_LargeXiCut    =  40.0_DP
+  REAL(DP), PARAMETER :: FD_C0_2 = -0.5_DP,        FD_C0_3 = 1.0_DP / 3.0_DP,  FD_C0_4 = -0.25_DP
+  REAL(DP), PARAMETER :: FD_C0_5 =  0.2_DP,        FD_C0_6 = -1.0_DP / 6.0_DP
+  REAL(DP), PARAMETER :: FD_C1_2 = -0.25_DP,       FD_C1_3 = 1.0_DP / 9.0_DP,  FD_C1_4 = -0.0625_DP
+  REAL(DP), PARAMETER :: FD_C1_5 =  0.04_DP,       FD_C1_6 = -1.0_DP / 36.0_DP
+  REAL(DP), PARAMETER :: FD_C2_2 = -0.25_DP,       FD_C2_3 = 2.0_DP / 27.0_DP, FD_C2_4 = -0.03125_DP
+  REAL(DP), PARAMETER :: FD_C2_5 =  0.016_DP,      FD_C2_6 = -1.0_DP / 108.0_DP
+
+  ! Division-free Chebyshev minimax polynomials for P_k(u) = F_k(ln u) / u on
+  ! u = exp(-|y|) in [0, exp(-2)] (all |y| > 2). Generated to 60-digit precision
+  ! with exact u -> 0 constant terms (1, 1, 2); max relative error <= 0.53 ULP.
+  REAL(DP), PARAMETER :: FD_P0_1  = -4.99999999999989730e-01_DP
+  REAL(DP), PARAMETER :: FD_P0_2  = +3.33333333330282644e-01_DP
+  REAL(DP), PARAMETER :: FD_P0_3  = -2.49999999646636856e-01_DP
+  REAL(DP), PARAMETER :: FD_P0_4  = +1.99999978952730750e-01_DP
+  REAL(DP), PARAMETER :: FD_P0_5  = -1.66665932759087893e-01_DP
+  REAL(DP), PARAMETER :: FD_P0_6  = +1.42841108301275499e-01_DP
+  REAL(DP), PARAMETER :: FD_P0_7  = -1.24773232380033183e-01_DP
+  REAL(DP), PARAMETER :: FD_P0_8  = +1.09022559282280510e-01_DP
+  REAL(DP), PARAMETER :: FD_P0_9  = -8.77281033430798579e-02_DP
+  REAL(DP), PARAMETER :: FD_P0_10 = +4.74115583510555660e-02_DP
+  REAL(DP), PARAMETER :: FD_P1_1  = -2.49999999999999112e-01_DP
+  REAL(DP), PARAMETER :: FD_P1_2  = +1.11111111110844055e-01_DP
+  REAL(DP), PARAMETER :: FD_P1_3  = -6.24999999690779295e-02_DP
+  REAL(DP), PARAMETER :: FD_P1_4  = +3.99999981593156737e-02_DP
+  REAL(DP), PARAMETER :: FD_P1_5  = -2.77777136515269217e-02_DP
+  REAL(DP), PARAMETER :: FD_P1_6  = +2.04067640570865030e-02_DP
+  REAL(DP), PARAMETER :: FD_P1_7  = -1.56052505187045994e-02_DP
+  REAL(DP), PARAMETER :: FD_P1_8  = +1.21643435583171696e-02_DP
+  REAL(DP), PARAMETER :: FD_P1_9  = -8.94011018484690452e-03_DP
+  REAL(DP), PARAMETER :: FD_P1_10 = +4.54639635274658570e-03_DP
+  REAL(DP), PARAMETER :: FD_P2_1  = -2.49999999999994699e-01_DP
+  REAL(DP), PARAMETER :: FD_P2_2  = +7.40740740727776764e-02_DP
+  REAL(DP), PARAMETER :: FD_P2_3  = -3.12499998767815437e-02_DP
+  REAL(DP), PARAMETER :: FD_P2_4  = +1.59999940354859857e-02_DP
+  REAL(DP), PARAMETER :: FD_P2_5  = -9.25909276685141051e-03_DP
+  REAL(DP), PARAMETER :: FD_P2_6  = +5.82805722581091704e-03_DP
+  REAL(DP), PARAMETER :: FD_P2_7  = -3.87581241875547058e-03_DP
+  REAL(DP), PARAMETER :: FD_P2_8  = +2.54271790109434834e-03_DP
+  REAL(DP), PARAMETER :: FD_P2_9  = -1.22925182664156076e-03_DP
 
   ! Scalar minimax rational coefficients (Fukushima 2014). Stored as scalar
   ! PARAMETERs rather than module PARAMETER arrays so GPU offload compilers
@@ -379,31 +425,22 @@ CONTAINS
 
     x = -ABS( y )
 
-    IF( x < -2.0_DP )THEN
+    IF( x <= FD_Series4Cut )THEN
       ex = EXP( x )
-      t  = ex * EXP_TWO_FD
-
-      n0 = F0LowNum_1 + t * ( F0LowNum_2 + t * ( F0LowNum_3 &
-           + t * ( F0LowNum_4 + t * F0LowNum_5 ) ) )
-      d0 = F0LowDen_1 + t * ( F0LowDen_2 + t * ( F0LowDen_3 &
-           + t * ( F0LowDen_4 + t * F0LowDen_5 ) ) )
-
-      n1 = F1LowNum_1 + t * ( F1LowNum_2 + t * ( F1LowNum_3 &
-           + t * ( F1LowNum_4 + t * F1LowNum_5 ) ) )
-      d1 = F1LowDen_1 + t * ( F1LowDen_2 + t * ( F1LowDen_3 &
-           + t * ( F1LowDen_4 + t * F1LowDen_5 ) ) )
-
-      n2 = F2LowNum_1 + t * ( F2LowNum_2 + t * ( F2LowNum_3 &
-           + t * F2LowNum_4 ) )
-      d2 = F2LowDen_1 + t * ( F2LowDen_2 + t * ( F2LowDen_3 &
-           + t * F2LowDen_4 ) )
-
-      ! Combine the three strictly positive, bounded O(1e4-1e5) denominators into one division.
-      d01   = d0 * d1
-      inv_d = 1.0_DP / ( d01 * d2 )
-      F0 = ex * ( 1.0_DP - ex * ( n0 * ( d1 * d2 ) * inv_d ) )
-      F1 = ex * ( 1.0_DP - ex * ( n1 * ( d0 * d2 ) * inv_d ) )
-      F2 = ex * ( 2.0_DP - ex * ( n2 * d01 * inv_d ) )
+      F0 = ex * ( 1.0_DP + ex * ( FD_C0_2 + ex * ( FD_C0_3 + ex * FD_C0_4 ) ) )
+      F1 = ex * ( 1.0_DP + ex * ( FD_C1_2 + ex * ( FD_C1_3 + ex * FD_C1_4 ) ) )
+      F2 = ex * ( 2.0_DP + ex * ( FD_C2_2 + ex * ( FD_C2_3 + ex * FD_C2_4 ) ) )
+    ELSE IF( x < -2.0_DP )THEN
+      ex = EXP( x )
+      F0 = ex * ( 1.0_DP + ex * ( FD_P0_1 + ex * ( FD_P0_2 + ex * ( FD_P0_3 &
+           + ex * ( FD_P0_4 + ex * ( FD_P0_5 + ex * ( FD_P0_6 + ex * ( FD_P0_7 &
+           + ex * ( FD_P0_8 + ex * ( FD_P0_9 + ex * FD_P0_10 ) ) ) ) ) ) ) ) ) )
+      F1 = ex * ( 1.0_DP + ex * ( FD_P1_1 + ex * ( FD_P1_2 + ex * ( FD_P1_3 &
+           + ex * ( FD_P1_4 + ex * ( FD_P1_5 + ex * ( FD_P1_6 + ex * ( FD_P1_7 &
+           + ex * ( FD_P1_8 + ex * ( FD_P1_9 + ex * FD_P1_10 ) ) ) ) ) ) ) ) ) )
+      F2 = ex * ( 2.0_DP + ex * ( FD_P2_1 + ex * ( FD_P2_2 + ex * ( FD_P2_3 &
+           + ex * ( FD_P2_4 + ex * ( FD_P2_5 + ex * ( FD_P2_6 + ex * ( FD_P2_7 &
+           + ex * ( FD_P2_8 + ex * FD_P2_9 ) ) ) ) ) ) ) ) )
     ELSE
       s = -0.5_DP * x
       t = 1.0_DP - s
@@ -482,23 +519,18 @@ CONTAINS
 
     x = -ABS( y )
 
-    IF( x < -2.0_DP )THEN
+    IF( x <= FD_Series4Cut )THEN
       ex = EXP( x )
-      t  = ex * EXP_TWO_FD
-
-      n0 = F0LowNum_1 + t * ( F0LowNum_2 + t * ( F0LowNum_3 &
-           + t * ( F0LowNum_4 + t * F0LowNum_5 ) ) )
-      d0 = F0LowDen_1 + t * ( F0LowDen_2 + t * ( F0LowDen_3 &
-           + t * ( F0LowDen_4 + t * F0LowDen_5 ) ) )
-
-      n1 = F1LowNum_1 + t * ( F1LowNum_2 + t * ( F1LowNum_3 &
-           + t * ( F1LowNum_4 + t * F1LowNum_5 ) ) )
-      d1 = F1LowDen_1 + t * ( F1LowDen_2 + t * ( F1LowDen_3 &
-           + t * ( F1LowDen_4 + t * F1LowDen_5 ) ) )
-
-      inv_d = 1.0_DP / ( d0 * d1 )
-      F0 = ex * ( 1.0_DP - ex * ( n0 * d1 * inv_d ) )
-      F1 = ex * ( 1.0_DP - ex * ( n1 * d0 * inv_d ) )
+      F0 = ex * ( 1.0_DP + ex * ( FD_C0_2 + ex * ( FD_C0_3 + ex * FD_C0_4 ) ) )
+      F1 = ex * ( 1.0_DP + ex * ( FD_C1_2 + ex * ( FD_C1_3 + ex * FD_C1_4 ) ) )
+    ELSE IF( x < -2.0_DP )THEN
+      ex = EXP( x )
+      F0 = ex * ( 1.0_DP + ex * ( FD_P0_1 + ex * ( FD_P0_2 + ex * ( FD_P0_3 &
+           + ex * ( FD_P0_4 + ex * ( FD_P0_5 + ex * ( FD_P0_6 + ex * ( FD_P0_7 &
+           + ex * ( FD_P0_8 + ex * ( FD_P0_9 + ex * FD_P0_10 ) ) ) ) ) ) ) ) ) )
+      F1 = ex * ( 1.0_DP + ex * ( FD_P1_1 + ex * ( FD_P1_2 + ex * ( FD_P1_3 &
+           + ex * ( FD_P1_4 + ex * ( FD_P1_5 + ex * ( FD_P1_6 + ex * ( FD_P1_7 &
+           + ex * ( FD_P1_8 + ex * ( FD_P1_9 + ex * FD_P1_10 ) ) ) ) ) ) ) ) ) )
     ELSE
       s = -0.5_DP * x
       t = 1.0_DP - s
@@ -565,8 +597,9 @@ CONTAINS
     REAL(DP), INTENT(IN)  :: y(n)
     REAL(DP), INTENT(OUT) :: F0(n), F1(n), F2(n)
 
+    INTEGER, PARAMETER :: nRowBufMax = 64
     INTEGER  :: i
-    REAL(DP) :: yMin, yMax, yi, ex, t, s, y2
+    REAL(DP) :: yMin, yMax, yi, ex, t, s, y2, ex_v(nRowBufMax)
     REAL(DP) :: n0, d0, n1, d1, n2, d2, d01, inv_d
 
     IF( n <= 0 ) RETURN
@@ -630,70 +663,129 @@ CONTAINS
       RETURN
     END IF
 
-    ! Regime D: Entire row in negative Regime 1 (-38 < y < -2): branchless SIMD, no reflection.
-    IF( yMin > FD_BoltzmannCut .AND. yMax < -2.0_DP )THEN
+    ! Regime D0: Entire row in negative 4-term Dirichlet series (-38 < y <= -12):
+    ! precompute EXP into ex_v so the Horner pass vectorizes cleanly without libm calls.
+    IF( yMax <= FD_Series4Cut .AND. n <= nRowBufMax )THEN
+      IF( yMin >= FD_UnderflowCut )THEN
+        DO i = 1, n
+          ex_v(i) = EXP( y(i) )
+        END DO
+      ELSE
+        DO i = 1, n
+          yi      = y(i)
+          ex_v(i) = MERGE( EXP( MAX( yi, FD_UnderflowCut ) ), 0.0_DP, yi >= FD_UnderflowCut )
+        END DO
+      END IF
 #if !defined(WEAKLIB_OMP_OL) && !defined(WEAKLIB_OACC)
-      !$OMP SIMD PRIVATE(ex, t, n0, d0, n1, d1, n2, d2, d01, inv_d)
+      !$OMP SIMD PRIVATE(ex)
 #endif
       DO i = 1, n
-        ex = EXP( y(i) )
-        t  = ex * EXP_TWO_FD
-
-        n0 = F0LowNum_1 + t * ( F0LowNum_2 + t * ( F0LowNum_3 &
-             + t * ( F0LowNum_4 + t * F0LowNum_5 ) ) )
-        d0 = F0LowDen_1 + t * ( F0LowDen_2 + t * ( F0LowDen_3 &
-             + t * ( F0LowDen_4 + t * F0LowDen_5 ) ) )
-
-        n1 = F1LowNum_1 + t * ( F1LowNum_2 + t * ( F1LowNum_3 &
-             + t * ( F1LowNum_4 + t * F1LowNum_5 ) ) )
-        d1 = F1LowDen_1 + t * ( F1LowDen_2 + t * ( F1LowDen_3 &
-             + t * ( F1LowDen_4 + t * F1LowDen_5 ) ) )
-
-        n2 = F2LowNum_1 + t * ( F2LowNum_2 + t * ( F2LowNum_3 &
-             + t * F2LowNum_4 ) )
-        d2 = F2LowDen_1 + t * ( F2LowDen_2 + t * ( F2LowDen_3 &
-             + t * F2LowDen_4 ) )
-
-        d01   = d0 * d1
-        inv_d = 1.0_DP / ( d01 * d2 )
-        F0(i) = ex * ( 1.0_DP - ex * ( n0 * ( d1 * d2 ) * inv_d ) )
-        F1(i) = ex * ( 1.0_DP - ex * ( n1 * ( d0 * d2 ) * inv_d ) )
-        F2(i) = ex * ( 2.0_DP - ex * ( n2 * d01 * inv_d ) )
+        ex    = ex_v(i)
+        F0(i) = ex * ( 1.0_DP + ex * ( FD_C0_2 + ex * ( FD_C0_3 + ex * FD_C0_4 ) ) )
+        F1(i) = ex * ( 1.0_DP + ex * ( FD_C1_2 + ex * ( FD_C1_3 + ex * FD_C1_4 ) ) )
+        F2(i) = ex * ( 2.0_DP + ex * ( FD_C2_2 + ex * ( FD_C2_3 + ex * FD_C2_4 ) ) )
       END DO
       RETURN
     END IF
 
-    ! Regime E: Entire row in positive Regime 1 (2 < y < 46): branchless SIMD + reflection.
-    IF( yMin > 2.0_DP .AND. yMax < FD_DegenerateCut )THEN
+    ! Regime D1: Entire row in negative 6-term Dirichlet series (-12 < y <= -6):
+    ! exp(-6)^6 / 7 <= 3.4e-17 (< 0.31 ULP), halving polynomial FMAs vs degree-10.
+    IF( yMax <= FD_Series6Cut .AND. n <= nRowBufMax )THEN
+      IF( yMin >= FD_UnderflowCut )THEN
+        DO i = 1, n
+          ex_v(i) = EXP( y(i) )
+        END DO
+      ELSE
+        DO i = 1, n
+          yi      = y(i)
+          ex_v(i) = MERGE( EXP( MAX( yi, FD_UnderflowCut ) ), 0.0_DP, yi >= FD_UnderflowCut )
+        END DO
+      END IF
 #if !defined(WEAKLIB_OMP_OL) && !defined(WEAKLIB_OACC)
-      !$OMP SIMD PRIVATE(yi, y2, ex, t, n0, d0, n1, d1, n2, d2, d01, inv_d)
+      !$OMP SIMD PRIVATE(ex)
 #endif
       DO i = 1, n
+        ex    = ex_v(i)
+        F0(i) = ex * ( 1.0_DP + ex * ( FD_C0_2 + ex * ( FD_C0_3 + ex * ( FD_C0_4 + ex * ( FD_C0_5 + ex * FD_C0_6 ) ) ) ) )
+        F1(i) = ex * ( 1.0_DP + ex * ( FD_C1_2 + ex * ( FD_C1_3 + ex * ( FD_C1_4 + ex * ( FD_C1_5 + ex * FD_C1_6 ) ) ) ) )
+        F2(i) = ex * ( 2.0_DP + ex * ( FD_C2_2 + ex * ( FD_C2_3 + ex * ( FD_C2_4 + ex * ( FD_C2_5 + ex * FD_C2_6 ) ) ) ) )
+      END DO
+      RETURN
+    END IF
+
+    ! Regime E0: Entire row in positive 4-term Dirichlet series (12 <= y < 46):
+    ! split EXP out so the Horner + Sommerfeld reflection pass vectorizes cleanly.
+    IF( yMin >= -FD_Series4Cut .AND. yMax < FD_DegenerateCut .AND. n <= nRowBufMax )THEN
+      DO i = 1, n
+        ex_v(i) = EXP( -y(i) )
+      END DO
+#if !defined(WEAKLIB_OMP_OL) && !defined(WEAKLIB_OACC)
+      !$OMP SIMD PRIVATE(yi, y2, ex)
+#endif
+      DO i = 1, n
+        yi    = y(i)
+        y2    = yi * yi
+        ex    = ex_v(i)
+        F0(i) = ex * ( 1.0_DP + ex * ( FD_C0_2 + ex * ( FD_C0_3 + ex * FD_C0_4 ) ) ) + yi
+        F1(i) = -ex * ( 1.0_DP + ex * ( FD_C1_2 + ex * ( FD_C1_3 + ex * FD_C1_4 ) ) ) + PI_SQ_OVER_6_FD + 0.5_DP * y2
+        F2(i) = ex * ( 2.0_DP + ex * ( FD_C2_2 + ex * ( FD_C2_3 + ex * FD_C2_4 ) ) ) &
+                + yi * ( PI_SQ_OVER_3_FD + ONE_THIRD_FD * y2 )
+      END DO
+      RETURN
+    END IF
+
+    ! Regime D: Entire row in negative Regime 1 (y < -2): split EXP + SIMD Horner.
+    IF( yMax < -2.0_DP .AND. n <= nRowBufMax )THEN
+      IF( yMin >= FD_UnderflowCut )THEN
+        DO i = 1, n
+          ex_v(i) = EXP( y(i) )
+        END DO
+      ELSE
+        DO i = 1, n
+          yi      = y(i)
+          ex_v(i) = MERGE( EXP( MAX( yi, FD_UnderflowCut ) ), 0.0_DP, yi >= FD_UnderflowCut )
+        END DO
+      END IF
+#if !defined(WEAKLIB_OMP_OL) && !defined(WEAKLIB_OACC)
+      !$OMP SIMD PRIVATE(ex)
+#endif
+      DO i = 1, n
+        ex    = ex_v(i)
+        F0(i) = ex * ( 1.0_DP + ex * ( FD_P0_1 + ex * ( FD_P0_2 + ex * ( FD_P0_3 + ex * ( FD_P0_4 &
+              + ex * ( FD_P0_5 + ex * ( FD_P0_6 + ex * ( FD_P0_7 + ex * ( FD_P0_8 + ex * ( FD_P0_9 + ex * FD_P0_10 ) ) ) ) ) ) ) ) ) )
+        F1(i) = ex * ( 1.0_DP + ex * ( FD_P1_1 + ex * ( FD_P1_2 + ex * ( FD_P1_3 + ex * ( FD_P1_4 &
+              + ex * ( FD_P1_5 + ex * ( FD_P1_6 + ex * ( FD_P1_7 + ex * ( FD_P1_8 + ex * ( FD_P1_9 + ex * FD_P1_10 ) ) ) ) ) ) ) ) ) )
+        F2(i) = ex * ( 2.0_DP + ex * ( FD_P2_1 + ex * ( FD_P2_2 + ex * ( FD_P2_3 + ex * ( FD_P2_4 &
+              + ex * ( FD_P2_5 + ex * ( FD_P2_6 + ex * ( FD_P2_7 + ex * ( FD_P2_8 + ex * FD_P2_9 ) ) ) ) ) ) ) ) )
+      END DO
+      RETURN
+    END IF
+
+    ! Regime E: Entire row in positive Regime 1 (y > 2): split EXP + SIMD Horner.
+    IF( yMin > 2.0_DP .AND. n <= nRowBufMax )THEN
+      DO i = 1, n
         yi = y(i)
-        y2 = yi * yi
-        ex = EXP( -yi )
-        t  = ex * EXP_TWO_FD
-
-        n0 = F0LowNum_1 + t * ( F0LowNum_2 + t * ( F0LowNum_3 &
-             + t * ( F0LowNum_4 + t * F0LowNum_5 ) ) )
-        d0 = F0LowDen_1 + t * ( F0LowDen_2 + t * ( F0LowDen_3 &
-             + t * ( F0LowDen_4 + t * F0LowDen_5 ) ) )
-
-        n1 = F1LowNum_1 + t * ( F1LowNum_2 + t * ( F1LowNum_3 &
-             + t * ( F1LowNum_4 + t * F1LowNum_5 ) ) )
-        d1 = F1LowDen_1 + t * ( F1LowDen_2 + t * ( F1LowDen_3 &
-             + t * ( F1LowDen_4 + t * F1LowDen_5 ) ) )
-
-        n2 = F2LowNum_1 + t * ( F2LowNum_2 + t * ( F2LowNum_3 &
-             + t * F2LowNum_4 ) )
-        d2 = F2LowDen_1 + t * ( F2LowDen_2 + t * ( F2LowDen_3 &
-             + t * F2LowDen_4 ) )
-
-        d01   = d0 * d1
-        inv_d = 1.0_DP / ( d01 * d2 )
-        F0(i) = ex * ( 1.0_DP - ex * ( n0 * ( d1 * d2 ) * inv_d ) ) + yi
-        F1(i) = -ex * ( 1.0_DP - ex * ( n1 * ( d0 * d2 ) * inv_d ) ) + PI_SQ_OVER_6_FD + 0.5_DP * y2
-        F2(i) = ex * ( 2.0_DP - ex * ( n2 * d01 * inv_d ) ) + yi * ( PI_SQ_OVER_3_FD + ONE_THIRD_FD * y2 )
+        IF( yi < FD_DegenerateCut )THEN
+          ex_v(i) = EXP( -yi )
+        ELSE
+          ex_v(i) = 0.0_DP
+        END IF
+      END DO
+#if !defined(WEAKLIB_OMP_OL) && !defined(WEAKLIB_OACC)
+      !$OMP SIMD PRIVATE(yi, y2, ex)
+#endif
+      DO i = 1, n
+        yi    = y(i)
+        y2    = yi * yi
+        ex    = ex_v(i)
+        F0(i) = ex * ( 1.0_DP + ex * ( FD_P0_1 + ex * ( FD_P0_2 + ex * ( FD_P0_3 + ex * ( FD_P0_4 &
+              + ex * ( FD_P0_5 + ex * ( FD_P0_6 + ex * ( FD_P0_7 + ex * ( FD_P0_8 + ex * ( FD_P0_9 + ex * FD_P0_10 ) ) ) ) ) ) ) ) ) ) + yi
+        F1(i) = -ex * ( 1.0_DP + ex * ( FD_P1_1 + ex * ( FD_P1_2 + ex * ( FD_P1_3 + ex * ( FD_P1_4 &
+              + ex * ( FD_P1_5 + ex * ( FD_P1_6 + ex * ( FD_P1_7 + ex * ( FD_P1_8 + ex * ( FD_P1_9 + ex * FD_P1_10 ) ) ) ) ) ) ) ) ) ) &
+              + PI_SQ_OVER_6_FD + 0.5_DP * y2
+        F2(i) = ex * ( 2.0_DP + ex * ( FD_P2_1 + ex * ( FD_P2_2 + ex * ( FD_P2_3 + ex * ( FD_P2_4 &
+              + ex * ( FD_P2_5 + ex * ( FD_P2_6 + ex * ( FD_P2_7 + ex * ( FD_P2_8 + ex * FD_P2_9 ) ) ) ) ) ) ) ) ) &
+              + yi * ( PI_SQ_OVER_3_FD + ONE_THIRD_FD * y2 )
       END DO
       RETURN
     END IF
@@ -742,10 +834,78 @@ CONTAINS
       RETURN
     END IF
 
-    ! Mixed row straddling regime boundaries: inline F012z_Fukushima locally.
-    DO i = 1, n
-      CALL F012z_Fukushima( y(i), F0(i), F1(i), F2(i) )
-    END DO
+    ! Regime G: Mixed-sign / straddling row. First compute EXP only for nodes that
+    ! actually need it (|y| > 2, y >= -745, y < 46), then run one branchless SIMD
+    ! Horner pass over all n nodes, and patch |y| <= 2 only if any node lies in [-2, 2].
+    IF( n <= nRowBufMax )THEN
+      DO i = 1, n
+        yi = y(i)
+        IF( yi < -2.0_DP .AND. yi >= FD_UnderflowCut )THEN
+          ex_v(i) = EXP( yi )
+        ELSE IF( yi > 2.0_DP .AND. yi < FD_DegenerateCut )THEN
+          ex_v(i) = EXP( -yi )
+        ELSE
+          ex_v(i) = 0.0_DP
+        END IF
+      END DO
+#if !defined(WEAKLIB_OMP_OL) && !defined(WEAKLIB_OACC)
+      !$OMP SIMD PRIVATE(yi, y2, ex, n0, n1, n2)
+#endif
+      DO i = 1, n
+        yi = y(i)
+        ex = ex_v(i)
+        n0 = ex * ( 1.0_DP + ex * ( FD_P0_1 + ex * ( FD_P0_2 + ex * ( FD_P0_3 + ex * ( FD_P0_4 &
+           + ex * ( FD_P0_5 + ex * ( FD_P0_6 + ex * ( FD_P0_7 + ex * ( FD_P0_8 + ex * ( FD_P0_9 + ex * FD_P0_10 ) ) ) ) ) ) ) ) ) )
+        n1 = ex * ( 1.0_DP + ex * ( FD_P1_1 + ex * ( FD_P1_2 + ex * ( FD_P1_3 + ex * ( FD_P1_4 &
+           + ex * ( FD_P1_5 + ex * ( FD_P1_6 + ex * ( FD_P1_7 + ex * ( FD_P1_8 + ex * ( FD_P1_9 + ex * FD_P1_10 ) ) ) ) ) ) ) ) ) )
+        n2 = ex * ( 2.0_DP + ex * ( FD_P2_1 + ex * ( FD_P2_2 + ex * ( FD_P2_3 + ex * ( FD_P2_4 &
+           + ex * ( FD_P2_5 + ex * ( FD_P2_6 + ex * ( FD_P2_7 + ex * ( FD_P2_8 + ex * FD_P2_9 ) ) ) ) ) ) ) ) )
+        y2 = yi * yi
+        F0(i) = MERGE( n0 + yi, n0, yi > 0.0_DP )
+        F1(i) = MERGE( -n1 + PI_SQ_OVER_6_FD + 0.5_DP * y2, n1, yi > 0.0_DP )
+        F2(i) = MERGE( n2 + yi * ( PI_SQ_OVER_3_FD + ONE_THIRD_FD * y2 ), n2, yi > 0.0_DP )
+      END DO
+      IF( yMin <= 2.0_DP .AND. yMax >= -2.0_DP )THEN
+        DO i = 1, n
+          yi = y(i)
+          IF( ABS( yi ) <= 2.0_DP )THEN
+            s = 0.5_DP * ABS( yi )
+            t = 1.0_DP - s
+            n0 = F0MidNum_1 + t * ( F0MidNum_2 + t * ( F0MidNum_3 &
+                 + t * ( F0MidNum_4 + t * ( F0MidNum_5 + t * ( F0MidNum_6 &
+                 + t * ( F0MidNum_7 + t * ( F0MidNum_8 + t * F0MidNum_9 ) ) ) ) ) ) )
+            d0 = F0MidDen_1 + s * ( F0MidDen_2 + s * ( F0MidDen_3 &
+                 + s * ( F0MidDen_4 + s * ( F0MidDen_5 + s * ( F0MidDen_6 &
+                 + s * ( F0MidDen_7 + s * F0MidDen_8 ) ) ) ) ) )
+            n1 = F1MidNum_1 + t * ( F1MidNum_2 + t * ( F1MidNum_3 &
+                 + t * ( F1MidNum_4 + t * ( F1MidNum_5 + t * ( F1MidNum_6 &
+                 + t * ( F1MidNum_7 + t * ( F1MidNum_8 + t * F1MidNum_9 ) ) ) ) ) ) )
+            d1 = F1MidDen_1 + s * ( F1MidDen_2 + s * ( F1MidDen_3 &
+                 + s * ( F1MidDen_4 + s * ( F1MidDen_5 + s * ( F1MidDen_6 &
+                 + s * ( F1MidDen_7 + s * ( F1MidDen_8 + s * F1MidDen_9 ) ) ) ) ) ) )
+            n2 = F2MidNum_1 + t * ( F2MidNum_2 + t * ( F2MidNum_3 &
+                 + t * ( F2MidNum_4 + t * ( F2MidNum_5 + t * ( F2MidNum_6 &
+                 + t * ( F2MidNum_7 + t * ( F2MidNum_8 + t * F2MidNum_9 ) ) ) ) ) ) )
+            d2 = F2MidDen_1 + s * ( F2MidDen_2 + s * ( F2MidDen_3 &
+                 + s * ( F2MidDen_4 + s * ( F2MidDen_5 + s * ( F2MidDen_6 &
+                 + s * ( F2MidDen_7 + s * ( F2MidDen_8 + s * F2MidDen_9 ) ) ) ) ) ) )
+            d01   = d0 * d1
+            inv_d = 1.0_DP / ( d01 * d2 )
+            n0    = n0 * ( d1 * d2 ) * inv_d
+            n1    = n1 * ( d0 * d2 ) * inv_d
+            n2    = n2 * d01 * inv_d
+            y2    = yi * yi
+            F0(i) = MERGE( n0 + yi, n0, yi > 0.0_DP )
+            F1(i) = MERGE( -n1 + PI_SQ_OVER_6_FD + 0.5_DP * y2, n1, yi > 0.0_DP )
+            F2(i) = MERGE( n2 + yi * ( PI_SQ_OVER_3_FD + ONE_THIRD_FD * y2 ), n2, yi > 0.0_DP )
+          END IF
+        END DO
+      END IF
+    ELSE
+      DO i = 1, n
+        CALL F012z_Fukushima( y(i), F0(i), F1(i), F2(i) )
+      END DO
+    END IF
 
   END SUBROUTINE F012z_Row_Fukushima
 
@@ -763,9 +923,12 @@ CONTAINS
     REAL(DP), INTENT(IN)  :: y1(n), y2(n), xi
     REAL(DP), INTENT(OUT) :: dF0(n), dF1(n), dF2(n)
 
+    INTEGER, PARAMETER :: nPairBufMax = 64
     REAL(DP) :: y1Min, y1Max, y2Min, y2Max, ex_mabsxi, ex1, ex2, t1, t2
     REAL(DP) :: n0, d0, n1, d1, n2, d2, d01, inv_d, f0a, f1a, f2a, f0b, f1b, f2b
     REAL(DP) :: y1i, y2i, y1sq, y2sq
+    REAL(DP) :: f0a_v(nPairBufMax), f1a_v(nPairBufMax), f2a_v(nPairBufMax)
+    REAL(DP) :: f0b_v(nPairBufMax), f1b_v(nPairBufMax), f2b_v(nPairBufMax)
     INTEGER  :: i
 
     IF( n <= 0 ) RETURN
@@ -791,182 +954,291 @@ CONTAINS
       RETURN
     END IF
 
-    ex_mabsxi = MERGE( EXP( -ABS( xi ) ), 0.0_DP, ABS( xi ) <= 745.0_DP )
-
-    ! Fast path 1: Both y1 and y2 strictly in negative Regime 1/Boltzmann (< -2).
-    ! Shares one EXP(MAX(y1,y2)) per node and derives the smaller via * exp(-|xi|).
-    IF( y1Max < -2.0_DP .AND. y2Max < -2.0_DP )THEN
+    ! Fast path 0b: Both y1 and y2 strictly in pure Boltzmann tail (<= -38):
+    ! F_0(y) = F_1(y) = exp(y), F_2(y) = 2*exp(y) to < 0.5 ULP; zero polynomials.
+    IF( y1Max <= FD_BoltzmannCut .AND. y2Max <= FD_BoltzmannCut )THEN
+      ex_mabsxi = MERGE( EXP( -ABS( xi ) ), 0.0_DP, ABS( xi ) <= 745.0_DP )
       IF( xi >= 0.0_DP )THEN
-        ! y2(i) >= y1(i): compute ex2 = EXP(y2), ex1 = ex2 * exp(-xi)
-        IF( y2Min > FD_BoltzmannCut .AND. y1Min > FD_BoltzmannCut )THEN
-#if !defined(WEAKLIB_OMP_OL) && !defined(WEAKLIB_OACC)
-          !$OMP SIMD PRIVATE(ex1,ex2,t1,t2,n0,d0,n1,d1,n2,d2,d01,inv_d,f0a,f1a,f2a,f0b,f1b,f2b)
-#endif
-          DO i = 1, n
-            ex2 = EXP( y2(i) )
-            ex1 = ex2 * ex_mabsxi
-            t2  = ex2 * EXP_TWO_FD
-            t1  = ex1 * EXP_TWO_FD
-
-            n0 = F0LowNum_1 + t2 * ( F0LowNum_2 + t2 * ( F0LowNum_3 &
-                 + t2 * ( F0LowNum_4 + t2 * F0LowNum_5 ) ) )
-            d0 = F0LowDen_1 + t2 * ( F0LowDen_2 + t2 * ( F0LowDen_3 &
-                 + t2 * ( F0LowDen_4 + t2 * F0LowDen_5 ) ) )
-            n1 = F1LowNum_1 + t2 * ( F1LowNum_2 + t2 * ( F1LowNum_3 &
-                 + t2 * ( F1LowNum_4 + t2 * F1LowNum_5 ) ) )
-            d1 = F1LowDen_1 + t2 * ( F1LowDen_2 + t2 * ( F1LowDen_3 &
-                 + t2 * ( F1LowDen_4 + t2 * F1LowDen_5 ) ) )
-            n2 = F2LowNum_1 + t2 * ( F2LowNum_2 + t2 * ( F2LowNum_3 &
-                 + t2 * F2LowNum_4 ) )
-            d2 = F2LowDen_1 + t2 * ( F2LowDen_2 + t2 * ( F2LowDen_3 &
-                 + t2 * F2LowDen_4 ) )
-            d01   = d0 * d1
-            inv_d = 1.0_DP / ( d01 * d2 )
-            f0b = ex2 * ( 1.0_DP - ex2 * ( n0 * ( d1 * d2 ) * inv_d ) )
-            f1b = ex2 * ( 1.0_DP - ex2 * ( n1 * ( d0 * d2 ) * inv_d ) )
-            f2b = ex2 * ( 2.0_DP - ex2 * ( n2 * d01 * inv_d ) )
-
-            n0 = F0LowNum_1 + t1 * ( F0LowNum_2 + t1 * ( F0LowNum_3 &
-                 + t1 * ( F0LowNum_4 + t1 * F0LowNum_5 ) ) )
-            d0 = F0LowDen_1 + t1 * ( F0LowDen_2 + t1 * ( F0LowDen_3 &
-                 + t1 * ( F0LowDen_4 + t1 * F0LowDen_5 ) ) )
-            n1 = F1LowNum_1 + t1 * ( F1LowNum_2 + t1 * ( F1LowNum_3 &
-                 + t1 * ( F1LowNum_4 + t1 * F1LowNum_5 ) ) )
-            d1 = F1LowDen_1 + t1 * ( F1LowDen_2 + t1 * ( F1LowDen_3 &
-                 + t1 * ( F1LowDen_4 + t1 * F1LowDen_5 ) ) )
-            n2 = F2LowNum_1 + t1 * ( F2LowNum_2 + t1 * ( F2LowNum_3 &
-                 + t1 * F2LowNum_4 ) )
-            d2 = F2LowDen_1 + t1 * ( F2LowDen_2 + t1 * ( F2LowDen_3 &
-                 + t1 * F2LowDen_4 ) )
-            d01   = d0 * d1
-            inv_d = 1.0_DP / ( d01 * d2 )
-            f0a = ex1 * ( 1.0_DP - ex1 * ( n0 * ( d1 * d2 ) * inv_d ) )
-            f1a = ex1 * ( 1.0_DP - ex1 * ( n1 * ( d0 * d2 ) * inv_d ) )
-            f2a = ex1 * ( 2.0_DP - ex1 * ( n2 * d01 * inv_d ) )
-
-            dF0(i) = f0b - f0a
-            dF1(i) = f1b - f1a
-            dF2(i) = f2b - f2a
-          END DO
-          RETURN
-        ELSE IF( y2Min > FD_BoltzmannCut .AND. y1Max <= FD_BoltzmannCut )THEN
-          ! y2 in (-38, -2), y1 in Boltzmann (<= -38): 1 EXP, 1 polynomial!
-#if !defined(WEAKLIB_OMP_OL) && !defined(WEAKLIB_OACC)
-          !$OMP SIMD PRIVATE(ex1,ex2,t2,n0,d0,n1,d1,n2,d2,d01,inv_d)
-#endif
-          DO i = 1, n
-            ex2 = EXP( y2(i) )
-            ex1 = ex2 * ex_mabsxi
-            t2  = ex2 * EXP_TWO_FD
-            n0 = F0LowNum_1 + t2 * ( F0LowNum_2 + t2 * ( F0LowNum_3 &
-                 + t2 * ( F0LowNum_4 + t2 * F0LowNum_5 ) ) )
-            d0 = F0LowDen_1 + t2 * ( F0LowDen_2 + t2 * ( F0LowDen_3 &
-                 + t2 * ( F0LowDen_4 + t2 * F0LowDen_5 ) ) )
-            n1 = F1LowNum_1 + t2 * ( F1LowNum_2 + t2 * ( F1LowNum_3 &
-                 + t2 * ( F1LowNum_4 + t2 * F1LowNum_5 ) ) )
-            d1 = F1LowDen_1 + t2 * ( F1LowDen_2 + t2 * ( F1LowDen_3 &
-                 + t2 * ( F1LowDen_4 + t2 * F1LowDen_5 ) ) )
-            n2 = F2LowNum_1 + t2 * ( F2LowNum_2 + t2 * ( F2LowNum_3 &
-                 + t2 * F2LowNum_4 ) )
-            d2 = F2LowDen_1 + t2 * ( F2LowDen_2 + t2 * ( F2LowDen_3 &
-                 + t2 * F2LowDen_4 ) )
-            d01   = d0 * d1
-            inv_d = 1.0_DP / ( d01 * d2 )
-            dF0(i) = ex2 * ( 1.0_DP - ex2 * ( n0 * ( d1 * d2 ) * inv_d ) ) - ex1
-            dF1(i) = ex2 * ( 1.0_DP - ex2 * ( n1 * ( d0 * d2 ) * inv_d ) ) - ex1
-            dF2(i) = ex2 * ( 2.0_DP - ex2 * ( n2 * d01 * inv_d ) ) - 2.0_DP * ex1
-          END DO
-          RETURN
-        END IF
+        DO i = 1, n
+          y2i    = y2(i)
+          ex2    = MERGE( EXP( MAX( y2i, FD_UnderflowCut ) ), 0.0_DP, y2i >= FD_UnderflowCut )
+          ex1    = ex2 * ( 1.0_DP - ex_mabsxi )
+          dF0(i) = ex1
+          dF1(i) = ex1
+          dF2(i) = 2.0_DP * ex1
+        END DO
       ELSE
-        ! y1(i) > y2(i): compute ex1 = EXP(y1), ex2 = ex1 * exp(-|xi|)
-        IF( y1Min > FD_BoltzmannCut .AND. y2Min > FD_BoltzmannCut )THEN
-#if !defined(WEAKLIB_OMP_OL) && !defined(WEAKLIB_OACC)
-          !$OMP SIMD PRIVATE(ex1,ex2,t1,t2,n0,d0,n1,d1,n2,d2,d01,inv_d,f0a,f1a,f2a,f0b,f1b,f2b)
-#endif
-          DO i = 1, n
-            ex1 = EXP( y1(i) )
-            ex2 = ex1 * ex_mabsxi
-            t1  = ex1 * EXP_TWO_FD
-            t2  = ex2 * EXP_TWO_FD
-
-            n0 = F0LowNum_1 + t1 * ( F0LowNum_2 + t1 * ( F0LowNum_3 &
-                 + t1 * ( F0LowNum_4 + t1 * F0LowNum_5 ) ) )
-            d0 = F0LowDen_1 + t1 * ( F0LowDen_2 + t1 * ( F0LowDen_3 &
-                 + t1 * ( F0LowDen_4 + t1 * F0LowDen_5 ) ) )
-            n1 = F1LowNum_1 + t1 * ( F1LowNum_2 + t1 * ( F1LowNum_3 &
-                 + t1 * ( F1LowNum_4 + t1 * F1LowNum_5 ) ) )
-            d1 = F1LowDen_1 + t1 * ( F1LowDen_2 + t1 * ( F1LowDen_3 &
-                 + t1 * ( F1LowDen_4 + t1 * F1LowDen_5 ) ) )
-            n2 = F2LowNum_1 + t1 * ( F2LowNum_2 + t1 * ( F2LowNum_3 &
-                 + t1 * F2LowNum_4 ) )
-            d2 = F2LowDen_1 + t1 * ( F2LowDen_2 + t1 * ( F2LowDen_3 &
-                 + t1 * F2LowDen_4 ) )
-            d01   = d0 * d1
-            inv_d = 1.0_DP / ( d01 * d2 )
-            f0a = ex1 * ( 1.0_DP - ex1 * ( n0 * ( d1 * d2 ) * inv_d ) )
-            f1a = ex1 * ( 1.0_DP - ex1 * ( n1 * ( d0 * d2 ) * inv_d ) )
-            f2a = ex1 * ( 2.0_DP - ex1 * ( n2 * d01 * inv_d ) )
-
-            n0 = F0LowNum_1 + t2 * ( F0LowNum_2 + t2 * ( F0LowNum_3 &
-                 + t2 * ( F0LowNum_4 + t2 * F0LowNum_5 ) ) )
-            d0 = F0LowDen_1 + t2 * ( F0LowDen_2 + t2 * ( F0LowDen_3 &
-                 + t2 * ( F0LowDen_4 + t2 * F0LowDen_5 ) ) )
-            n1 = F1LowNum_1 + t2 * ( F1LowNum_2 + t2 * ( F1LowNum_3 &
-                 + t2 * ( F1LowNum_4 + t2 * F1LowNum_5 ) ) )
-            d1 = F1LowDen_1 + t2 * ( F1LowDen_2 + t2 * ( F1LowDen_3 &
-                 + t2 * ( F1LowDen_4 + t2 * F1LowDen_5 ) ) )
-            n2 = F2LowNum_1 + t2 * ( F2LowNum_2 + t2 * ( F2LowNum_3 &
-                 + t2 * F2LowNum_4 ) )
-            d2 = F2LowDen_1 + t2 * ( F2LowDen_2 + t2 * ( F2LowDen_3 &
-                 + t2 * F2LowDen_4 ) )
-            d01   = d0 * d1
-            inv_d = 1.0_DP / ( d01 * d2 )
-            f0b = ex2 * ( 1.0_DP - ex2 * ( n0 * ( d1 * d2 ) * inv_d ) )
-            f1b = ex2 * ( 1.0_DP - ex2 * ( n1 * ( d0 * d2 ) * inv_d ) )
-            f2b = ex2 * ( 2.0_DP - ex2 * ( n2 * d01 * inv_d ) )
-
-            dF0(i) = f0b - f0a
-            dF1(i) = f1b - f1a
-            dF2(i) = f2b - f2a
-          END DO
-          RETURN
-        ELSE IF( y1Min > FD_BoltzmannCut .AND. y2Max <= FD_BoltzmannCut )THEN
-          ! y1 in (-38, -2), y2 in Boltzmann (<= -38): 1 EXP, 1 polynomial!
-#if !defined(WEAKLIB_OMP_OL) && !defined(WEAKLIB_OACC)
-          !$OMP SIMD PRIVATE(ex1,ex2,t1,n0,d0,n1,d1,n2,d2,d01,inv_d)
-#endif
-          DO i = 1, n
-            ex1 = EXP( y1(i) )
-            ex2 = ex1 * ex_mabsxi
-            t1  = ex1 * EXP_TWO_FD
-            n0 = F0LowNum_1 + t1 * ( F0LowNum_2 + t1 * ( F0LowNum_3 &
-                 + t1 * ( F0LowNum_4 + t1 * F0LowNum_5 ) ) )
-            d0 = F0LowDen_1 + t1 * ( F0LowDen_2 + t1 * ( F0LowDen_3 &
-                 + t1 * ( F0LowDen_4 + t1 * F0LowDen_5 ) ) )
-            n1 = F1LowNum_1 + t1 * ( F1LowNum_2 + t1 * ( F1LowNum_3 &
-                 + t1 * ( F1LowNum_4 + t1 * F1LowNum_5 ) ) )
-            d1 = F1LowDen_1 + t1 * ( F1LowDen_2 + t1 * ( F1LowDen_3 &
-                 + t1 * ( F1LowDen_4 + t1 * F1LowDen_5 ) ) )
-            n2 = F2LowNum_1 + t1 * ( F2LowNum_2 + t1 * ( F2LowNum_3 &
-                 + t1 * F2LowNum_4 ) )
-            d2 = F2LowDen_1 + t1 * ( F2LowDen_2 + t1 * ( F2LowDen_3 &
-                 + t1 * F2LowDen_4 ) )
-            d01   = d0 * d1
-            inv_d = 1.0_DP / ( d01 * d2 )
-            dF0(i) = ex2 - ex1 * ( 1.0_DP - ex1 * ( n0 * ( d1 * d2 ) * inv_d ) )
-            dF1(i) = ex2 - ex1 * ( 1.0_DP - ex1 * ( n1 * ( d0 * d2 ) * inv_d ) )
-            dF2(i) = 2.0_DP * ex2 - ex1 * ( 2.0_DP - ex1 * ( n2 * d01 * inv_d ) )
-          END DO
-          RETURN
-        END IF
+        DO i = 1, n
+          y1i    = y1(i)
+          ex1    = MERGE( EXP( MAX( y1i, FD_UnderflowCut ) ), 0.0_DP, y1i >= FD_UnderflowCut )
+          ex2    = ex1 * ( ex_mabsxi - 1.0_DP )
+          dF0(i) = ex2
+          dF1(i) = ex2
+          dF2(i) = 2.0_DP * ex2
+        END DO
       END IF
+      RETURN
     END IF
 
-    ! Fast path 2: Both y1 and y2 strictly in positive Regime 1 (2 < y < 46).
-    IF( y1Min > 2.0_DP .AND. y2Min > 2.0_DP .AND. y1Max < FD_DegenerateCut .AND. y2Max < FD_DegenerateCut )THEN
+    ex_mabsxi = MERGE( EXP( -ABS( xi ) ), 0.0_DP, ABS( xi ) <= 745.0_DP )
+
+    ! Fast path 1: Both y1 and y2 strictly negative (< -2) with n <= nPairBufMax.
+    ! Precomputes the single dominant EXP per node into f0a_v(1:n) so all subsequent
+    ! Horner loops vectorize cleanly, uses single-side bypass when |xi| >= 40
+    ! (exp(-40) = 4.25e-18 < 0.04 ULP of dominant side), and selects exact
+    ! degree-4 (<= -12), degree-6 (<= -6), or degree-10 (< -2) polynomials.
+    IF( y1Max < -2.0_DP .AND. y2Max < -2.0_DP .AND. n <= nPairBufMax )THEN
+      IF( xi >= 0.0_DP )THEN
+        IF( y2Min >= FD_UnderflowCut )THEN
+          DO i = 1, n
+            f0a_v(i) = EXP( y2(i) )
+          END DO
+        ELSE
+          DO i = 1, n
+            y2i      = y2(i)
+            f0a_v(i) = MERGE( EXP( MAX( y2i, FD_UnderflowCut ) ), 0.0_DP, y2i >= FD_UnderflowCut )
+          END DO
+        END IF
+        IF( xi >= FD_LargeXiCut )THEN
+          ! Smaller side F_k(y1) <= exp(-40) * F_k(y2) < 0.04 ULP: single-side only.
+          IF( y2Max <= FD_Series4Cut )THEN
 #if !defined(WEAKLIB_OMP_OL) && !defined(WEAKLIB_OACC)
-      !$OMP SIMD PRIVATE(y1i,y2i,y1sq,y2sq,ex1,ex2,t1,t2,n0,d0,n1,d1,n2,d2,d01,inv_d,f0a,f1a,f2a,f0b,f1b,f2b)
+            !$OMP SIMD PRIVATE(ex2)
+#endif
+            DO i = 1, n
+              ex2    = f0a_v(i)
+              dF0(i) = ex2 * ( 1.0_DP + ex2 * ( FD_C0_2 + ex2 * ( FD_C0_3 + ex2 * FD_C0_4 ) ) )
+              dF1(i) = ex2 * ( 1.0_DP + ex2 * ( FD_C1_2 + ex2 * ( FD_C1_3 + ex2 * FD_C1_4 ) ) )
+              dF2(i) = ex2 * ( 2.0_DP + ex2 * ( FD_C2_2 + ex2 * ( FD_C2_3 + ex2 * FD_C2_4 ) ) )
+            END DO
+          ELSE IF( y2Max <= FD_Series6Cut )THEN
+#if !defined(WEAKLIB_OMP_OL) && !defined(WEAKLIB_OACC)
+            !$OMP SIMD PRIVATE(ex2)
+#endif
+            DO i = 1, n
+              ex2    = f0a_v(i)
+              dF0(i) = ex2 * ( 1.0_DP + ex2 * ( FD_C0_2 + ex2 * ( FD_C0_3 + ex2 * ( FD_C0_4 + ex2 * ( FD_C0_5 + ex2 * FD_C0_6 ) ) ) ) )
+              dF1(i) = ex2 * ( 1.0_DP + ex2 * ( FD_C1_2 + ex2 * ( FD_C1_3 + ex2 * ( FD_C1_4 + ex2 * ( FD_C1_5 + ex2 * FD_C1_6 ) ) ) ) )
+              dF2(i) = ex2 * ( 2.0_DP + ex2 * ( FD_C2_2 + ex2 * ( FD_C2_3 + ex2 * ( FD_C2_4 + ex2 * ( FD_C2_5 + ex2 * FD_C2_6 ) ) ) ) )
+            END DO
+          ELSE
+#if !defined(WEAKLIB_OMP_OL) && !defined(WEAKLIB_OACC)
+            !$OMP SIMD PRIVATE(ex2)
+#endif
+            DO i = 1, n
+              ex2    = f0a_v(i)
+              dF0(i) = ex2 * ( 1.0_DP + ex2 * ( FD_P0_1 + ex2 * ( FD_P0_2 + ex2 * ( FD_P0_3 + ex2 * ( FD_P0_4 &
+                     + ex2 * ( FD_P0_5 + ex2 * ( FD_P0_6 + ex2 * ( FD_P0_7 + ex2 * ( FD_P0_8 + ex2 * ( FD_P0_9 + ex2 * FD_P0_10 ) ) ) ) ) ) ) ) ) )
+              dF1(i) = ex2 * ( 1.0_DP + ex2 * ( FD_P1_1 + ex2 * ( FD_P1_2 + ex2 * ( FD_P1_3 + ex2 * ( FD_P1_4 &
+                     + ex2 * ( FD_P1_5 + ex2 * ( FD_P1_6 + ex2 * ( FD_P1_7 + ex2 * ( FD_P1_8 + ex2 * ( FD_P1_9 + ex2 * FD_P1_10 ) ) ) ) ) ) ) ) ) )
+              dF2(i) = ex2 * ( 2.0_DP + ex2 * ( FD_P2_1 + ex2 * ( FD_P2_2 + ex2 * ( FD_P2_3 + ex2 * ( FD_P2_4 &
+                     + ex2 * ( FD_P2_5 + ex2 * ( FD_P2_6 + ex2 * ( FD_P2_7 + ex2 * ( FD_P2_8 + ex2 * FD_P2_9 ) ) ) ) ) ) ) ) )
+            END DO
+          END IF
+        ELSE IF( y2Max <= FD_Series4Cut )THEN
+#if !defined(WEAKLIB_OMP_OL) && !defined(WEAKLIB_OACC)
+          !$OMP SIMD PRIVATE(ex1, ex2)
+#endif
+          DO i = 1, n
+            ex2    = f0a_v(i)
+            ex1    = ex2 * ex_mabsxi
+            dF0(i) = ex2 * ( 1.0_DP + ex2 * ( FD_C0_2 + ex2 * ( FD_C0_3 + ex2 * FD_C0_4 ) ) ) &
+                   - ex1 * ( 1.0_DP + ex1 * ( FD_C0_2 + ex1 * ( FD_C0_3 + ex1 * FD_C0_4 ) ) )
+            dF1(i) = ex2 * ( 1.0_DP + ex2 * ( FD_C1_2 + ex2 * ( FD_C1_3 + ex2 * FD_C1_4 ) ) ) &
+                   - ex1 * ( 1.0_DP + ex1 * ( FD_C1_2 + ex1 * ( FD_C1_3 + ex1 * FD_C1_4 ) ) )
+            dF2(i) = ex2 * ( 2.0_DP + ex2 * ( FD_C2_2 + ex2 * ( FD_C2_3 + ex2 * FD_C2_4 ) ) ) &
+                   - ex1 * ( 2.0_DP + ex1 * ( FD_C2_2 + ex1 * ( FD_C2_3 + ex1 * FD_C2_4 ) ) )
+          END DO
+        ELSE IF( y2Max <= FD_Series6Cut )THEN
+#if !defined(WEAKLIB_OMP_OL) && !defined(WEAKLIB_OACC)
+          !$OMP SIMD PRIVATE(ex1, ex2)
+#endif
+          DO i = 1, n
+            ex2    = f0a_v(i)
+            ex1    = ex2 * ex_mabsxi
+            dF0(i) = ex2 * ( 1.0_DP + ex2 * ( FD_C0_2 + ex2 * ( FD_C0_3 + ex2 * ( FD_C0_4 + ex2 * ( FD_C0_5 + ex2 * FD_C0_6 ) ) ) ) ) &
+                   - ex1 * ( 1.0_DP + ex1 * ( FD_C0_2 + ex1 * ( FD_C0_3 + ex1 * ( FD_C0_4 + ex1 * ( FD_C0_5 + ex1 * FD_C0_6 ) ) ) ) )
+            dF1(i) = ex2 * ( 1.0_DP + ex2 * ( FD_C1_2 + ex2 * ( FD_C1_3 + ex2 * ( FD_C1_4 + ex2 * ( FD_C1_5 + ex2 * FD_C1_6 ) ) ) ) ) &
+                   - ex1 * ( 1.0_DP + ex1 * ( FD_C1_2 + ex1 * ( FD_C1_3 + ex1 * ( FD_C1_4 + ex1 * ( FD_C1_5 + ex1 * FD_C1_6 ) ) ) ) )
+            dF2(i) = ex2 * ( 2.0_DP + ex2 * ( FD_C2_2 + ex2 * ( FD_C2_3 + ex2 * ( FD_C2_4 + ex2 * ( FD_C2_5 + ex2 * FD_C2_6 ) ) ) ) ) &
+                   - ex1 * ( 2.0_DP + ex1 * ( FD_C2_2 + ex1 * ( FD_C2_3 + ex1 * ( FD_C2_4 + ex1 * ( FD_C2_5 + ex1 * FD_C2_6 ) ) ) ) )
+          END DO
+        ELSE IF( y1Max <= FD_BoltzmannCut )THEN
+#if !defined(WEAKLIB_OMP_OL) && !defined(WEAKLIB_OACC)
+          !$OMP SIMD PRIVATE(ex1, ex2)
+#endif
+          DO i = 1, n
+            ex2    = f0a_v(i)
+            ex1    = ex2 * ex_mabsxi
+            dF0(i) = ex2 * ( 1.0_DP + ex2 * ( FD_P0_1 + ex2 * ( FD_P0_2 + ex2 * ( FD_P0_3 + ex2 * ( FD_P0_4 &
+                   + ex2 * ( FD_P0_5 + ex2 * ( FD_P0_6 + ex2 * ( FD_P0_7 + ex2 * ( FD_P0_8 + ex2 * ( FD_P0_9 + ex2 * FD_P0_10 ) ) ) ) ) ) ) ) ) ) - ex1
+            dF1(i) = ex2 * ( 1.0_DP + ex2 * ( FD_P1_1 + ex2 * ( FD_P1_2 + ex2 * ( FD_P1_3 + ex2 * ( FD_P1_4 &
+                   + ex2 * ( FD_P1_5 + ex2 * ( FD_P1_6 + ex2 * ( FD_P1_7 + ex2 * ( FD_P1_8 + ex2 * ( FD_P1_9 + ex2 * FD_P1_10 ) ) ) ) ) ) ) ) ) ) - ex1
+            dF2(i) = ex2 * ( 2.0_DP + ex2 * ( FD_P2_1 + ex2 * ( FD_P2_2 + ex2 * ( FD_P2_3 + ex2 * ( FD_P2_4 &
+                   + ex2 * ( FD_P2_5 + ex2 * ( FD_P2_6 + ex2 * ( FD_P2_7 + ex2 * ( FD_P2_8 + ex2 * FD_P2_9 ) ) ) ) ) ) ) ) ) - 2.0_DP * ex1
+          END DO
+        ELSE
+#if !defined(WEAKLIB_OMP_OL) && !defined(WEAKLIB_OACC)
+          !$OMP SIMD PRIVATE(ex1, ex2, f0a, f1a, f2a, f0b, f1b, f2b)
+#endif
+          DO i = 1, n
+            ex2 = f0a_v(i)
+            ex1 = ex2 * ex_mabsxi
+            f0b = ex2 * ( 1.0_DP + ex2 * ( FD_P0_1 + ex2 * ( FD_P0_2 + ex2 * ( FD_P0_3 + ex2 * ( FD_P0_4 &
+                + ex2 * ( FD_P0_5 + ex2 * ( FD_P0_6 + ex2 * ( FD_P0_7 + ex2 * ( FD_P0_8 + ex2 * ( FD_P0_9 + ex2 * FD_P0_10 ) ) ) ) ) ) ) ) ) )
+            f1b = ex2 * ( 1.0_DP + ex2 * ( FD_P1_1 + ex2 * ( FD_P1_2 + ex2 * ( FD_P1_3 + ex2 * ( FD_P1_4 &
+                + ex2 * ( FD_P1_5 + ex2 * ( FD_P1_6 + ex2 * ( FD_P1_7 + ex2 * ( FD_P1_8 + ex2 * ( FD_P1_9 + ex2 * FD_P1_10 ) ) ) ) ) ) ) ) ) )
+            f2b = ex2 * ( 2.0_DP + ex2 * ( FD_P2_1 + ex2 * ( FD_P2_2 + ex2 * ( FD_P2_3 + ex2 * ( FD_P2_4 &
+                + ex2 * ( FD_P2_5 + ex2 * ( FD_P2_6 + ex2 * ( FD_P2_7 + ex2 * ( FD_P2_8 + ex2 * FD_P2_9 ) ) ) ) ) ) ) ) )
+            f0a = ex1 * ( 1.0_DP + ex1 * ( FD_P0_1 + ex1 * ( FD_P0_2 + ex1 * ( FD_P0_3 + ex1 * ( FD_P0_4 &
+                + ex1 * ( FD_P0_5 + ex1 * ( FD_P0_6 + ex1 * ( FD_P0_7 + ex1 * ( FD_P0_8 + ex1 * ( FD_P0_9 + ex1 * FD_P0_10 ) ) ) ) ) ) ) ) ) )
+            f1a = ex1 * ( 1.0_DP + ex1 * ( FD_P1_1 + ex1 * ( FD_P1_2 + ex1 * ( FD_P1_3 + ex1 * ( FD_P1_4 &
+                + ex1 * ( FD_P1_5 + ex1 * ( FD_P1_6 + ex1 * ( FD_P1_7 + ex1 * ( FD_P1_8 + ex1 * ( FD_P1_9 + ex1 * FD_P1_10 ) ) ) ) ) ) ) ) ) )
+            f2a = ex1 * ( 2.0_DP + ex1 * ( FD_P2_1 + ex1 * ( FD_P2_2 + ex1 * ( FD_P2_3 + ex1 * ( FD_P2_4 &
+                + ex1 * ( FD_P2_5 + ex1 * ( FD_P2_6 + ex1 * ( FD_P2_7 + ex1 * ( FD_P2_8 + ex1 * FD_P2_9 ) ) ) ) ) ) ) ) )
+            dF0(i) = f0b - f0a
+            dF1(i) = f1b - f1a
+            dF2(i) = f2b - f2a
+          END DO
+        END IF
+      ELSE
+        IF( y1Min >= FD_UnderflowCut )THEN
+          DO i = 1, n
+            f0a_v(i) = EXP( y1(i) )
+          END DO
+        ELSE
+          DO i = 1, n
+            y1i      = y1(i)
+            f0a_v(i) = MERGE( EXP( MAX( y1i, FD_UnderflowCut ) ), 0.0_DP, y1i >= FD_UnderflowCut )
+          END DO
+        END IF
+        IF( -xi >= FD_LargeXiCut )THEN
+          ! Smaller side F_k(y2) <= exp(-40) * F_k(y1) < 0.04 ULP: single-side only.
+          IF( y1Max <= FD_Series4Cut )THEN
+#if !defined(WEAKLIB_OMP_OL) && !defined(WEAKLIB_OACC)
+            !$OMP SIMD PRIVATE(ex1)
+#endif
+            DO i = 1, n
+              ex1    = f0a_v(i)
+              dF0(i) = -ex1 * ( 1.0_DP + ex1 * ( FD_C0_2 + ex1 * ( FD_C0_3 + ex1 * FD_C0_4 ) ) )
+              dF1(i) = -ex1 * ( 1.0_DP + ex1 * ( FD_C1_2 + ex1 * ( FD_C1_3 + ex1 * FD_C1_4 ) ) )
+              dF2(i) = -ex1 * ( 2.0_DP + ex1 * ( FD_C2_2 + ex1 * ( FD_C2_3 + ex1 * FD_C2_4 ) ) )
+            END DO
+          ELSE IF( y1Max <= FD_Series6Cut )THEN
+#if !defined(WEAKLIB_OMP_OL) && !defined(WEAKLIB_OACC)
+            !$OMP SIMD PRIVATE(ex1)
+#endif
+            DO i = 1, n
+              ex1    = f0a_v(i)
+              dF0(i) = -ex1 * ( 1.0_DP + ex1 * ( FD_C0_2 + ex1 * ( FD_C0_3 + ex1 * ( FD_C0_4 + ex1 * ( FD_C0_5 + ex1 * FD_C0_6 ) ) ) ) )
+              dF1(i) = -ex1 * ( 1.0_DP + ex1 * ( FD_C1_2 + ex1 * ( FD_C1_3 + ex1 * ( FD_C1_4 + ex1 * ( FD_C1_5 + ex1 * FD_C1_6 ) ) ) ) )
+              dF2(i) = -ex1 * ( 2.0_DP + ex1 * ( FD_C2_2 + ex1 * ( FD_C2_3 + ex1 * ( FD_C2_4 + ex1 * ( FD_C2_5 + ex1 * FD_C2_6 ) ) ) ) )
+            END DO
+          ELSE
+#if !defined(WEAKLIB_OMP_OL) && !defined(WEAKLIB_OACC)
+            !$OMP SIMD PRIVATE(ex1)
+#endif
+            DO i = 1, n
+              ex1    = f0a_v(i)
+              dF0(i) = -ex1 * ( 1.0_DP + ex1 * ( FD_P0_1 + ex1 * ( FD_P0_2 + ex1 * ( FD_P0_3 + ex1 * ( FD_P0_4 &
+                     + ex1 * ( FD_P0_5 + ex1 * ( FD_P0_6 + ex1 * ( FD_P0_7 + ex1 * ( FD_P0_8 + ex1 * ( FD_P0_9 + ex1 * FD_P0_10 ) ) ) ) ) ) ) ) ) )
+              dF1(i) = -ex1 * ( 1.0_DP + ex1 * ( FD_P1_1 + ex1 * ( FD_P1_2 + ex1 * ( FD_P1_3 + ex1 * ( FD_P1_4 &
+                     + ex1 * ( FD_P1_5 + ex1 * ( FD_P1_6 + ex1 * ( FD_P1_7 + ex1 * ( FD_P1_8 + ex1 * ( FD_P1_9 + ex1 * FD_P1_10 ) ) ) ) ) ) ) ) ) )
+              dF2(i) = -ex1 * ( 2.0_DP + ex1 * ( FD_P2_1 + ex1 * ( FD_P2_2 + ex1 * ( FD_P2_3 + ex1 * ( FD_P2_4 &
+                     + ex1 * ( FD_P2_5 + ex1 * ( FD_P2_6 + ex1 * ( FD_P2_7 + ex1 * ( FD_P2_8 + ex1 * FD_P2_9 ) ) ) ) ) ) ) ) )
+            END DO
+          END IF
+        ELSE IF( y1Max <= FD_Series4Cut )THEN
+#if !defined(WEAKLIB_OMP_OL) && !defined(WEAKLIB_OACC)
+          !$OMP SIMD PRIVATE(ex1, ex2)
+#endif
+          DO i = 1, n
+            ex1    = f0a_v(i)
+            ex2    = ex1 * ex_mabsxi
+            dF0(i) = ex2 * ( 1.0_DP + ex2 * ( FD_C0_2 + ex2 * ( FD_C0_3 + ex2 * FD_C0_4 ) ) ) &
+                   - ex1 * ( 1.0_DP + ex1 * ( FD_C0_2 + ex1 * ( FD_C0_3 + ex1 * FD_C0_4 ) ) )
+            dF1(i) = ex2 * ( 1.0_DP + ex2 * ( FD_C1_2 + ex2 * ( FD_C1_3 + ex2 * FD_C1_4 ) ) ) &
+                   - ex1 * ( 1.0_DP + ex1 * ( FD_C1_2 + ex1 * ( FD_C1_3 + ex1 * FD_C1_4 ) ) )
+            dF2(i) = ex2 * ( 2.0_DP + ex2 * ( FD_C2_2 + ex2 * ( FD_C2_3 + ex2 * FD_C2_4 ) ) ) &
+                   - ex1 * ( 2.0_DP + ex1 * ( FD_C2_2 + ex1 * ( FD_C2_3 + ex1 * FD_C2_4 ) ) )
+          END DO
+        ELSE IF( y1Max <= FD_Series6Cut )THEN
+#if !defined(WEAKLIB_OMP_OL) && !defined(WEAKLIB_OACC)
+          !$OMP SIMD PRIVATE(ex1, ex2)
+#endif
+          DO i = 1, n
+            ex1    = f0a_v(i)
+            ex2    = ex1 * ex_mabsxi
+            dF0(i) = ex2 * ( 1.0_DP + ex2 * ( FD_C0_2 + ex2 * ( FD_C0_3 + ex2 * ( FD_C0_4 + ex2 * ( FD_C0_5 + ex2 * FD_C0_6 ) ) ) ) ) &
+                   - ex1 * ( 1.0_DP + ex1 * ( FD_C0_2 + ex1 * ( FD_C0_3 + ex1 * ( FD_C0_4 + ex1 * ( FD_C0_5 + ex1 * FD_C0_6 ) ) ) ) )
+            dF1(i) = ex2 * ( 1.0_DP + ex2 * ( FD_C1_2 + ex2 * ( FD_C1_3 + ex2 * ( FD_C1_4 + ex2 * ( FD_C1_5 + ex2 * FD_C1_6 ) ) ) ) ) &
+                   - ex1 * ( 1.0_DP + ex1 * ( FD_C1_2 + ex1 * ( FD_C1_3 + ex1 * ( FD_C1_4 + ex1 * ( FD_C1_5 + ex1 * FD_C1_6 ) ) ) ) )
+            dF2(i) = ex2 * ( 2.0_DP + ex2 * ( FD_C2_2 + ex2 * ( FD_C2_3 + ex2 * ( FD_C2_4 + ex2 * ( FD_C2_5 + ex2 * FD_C2_6 ) ) ) ) ) &
+                   - ex1 * ( 2.0_DP + ex1 * ( FD_C2_2 + ex1 * ( FD_C2_3 + ex1 * ( FD_C2_4 + ex1 * ( FD_C2_5 + ex1 * FD_C2_6 ) ) ) ) )
+          END DO
+        ELSE IF( y2Max <= FD_BoltzmannCut )THEN
+#if !defined(WEAKLIB_OMP_OL) && !defined(WEAKLIB_OACC)
+          !$OMP SIMD PRIVATE(ex1, ex2)
+#endif
+          DO i = 1, n
+            ex1    = f0a_v(i)
+            ex2    = ex1 * ex_mabsxi
+            dF0(i) = ex2 - ex1 * ( 1.0_DP + ex1 * ( FD_P0_1 + ex1 * ( FD_P0_2 + ex1 * ( FD_P0_3 + ex1 * ( FD_P0_4 &
+                   + ex1 * ( FD_P0_5 + ex1 * ( FD_P0_6 + ex1 * ( FD_P0_7 + ex1 * ( FD_P0_8 + ex1 * ( FD_P0_9 + ex1 * FD_P0_10 ) ) ) ) ) ) ) ) ) )
+            dF1(i) = ex2 - ex1 * ( 1.0_DP + ex1 * ( FD_P1_1 + ex1 * ( FD_P1_2 + ex1 * ( FD_P1_3 + ex1 * ( FD_P1_4 &
+                   + ex1 * ( FD_P1_5 + ex1 * ( FD_P1_6 + ex1 * ( FD_P1_7 + ex1 * ( FD_P1_8 + ex1 * ( FD_P1_9 + ex1 * FD_P1_10 ) ) ) ) ) ) ) ) ) )
+            dF2(i) = 2.0_DP * ex2 - ex1 * ( 2.0_DP + ex1 * ( FD_P2_1 + ex1 * ( FD_P2_2 + ex1 * ( FD_P2_3 + ex1 * ( FD_P2_4 &
+                   + ex1 * ( FD_P2_5 + ex1 * ( FD_P2_6 + ex1 * ( FD_P2_7 + ex1 * ( FD_P2_8 + ex1 * FD_P2_9 ) ) ) ) ) ) ) ) )
+          END DO
+        ELSE
+#if !defined(WEAKLIB_OMP_OL) && !defined(WEAKLIB_OACC)
+          !$OMP SIMD PRIVATE(ex1, ex2, f0a, f1a, f2a, f0b, f1b, f2b)
+#endif
+          DO i = 1, n
+            ex1 = f0a_v(i)
+            ex2 = ex1 * ex_mabsxi
+            f0a = ex1 * ( 1.0_DP + ex1 * ( FD_P0_1 + ex1 * ( FD_P0_2 + ex1 * ( FD_P0_3 + ex1 * ( FD_P0_4 &
+                + ex1 * ( FD_P0_5 + ex1 * ( FD_P0_6 + ex1 * ( FD_P0_7 + ex1 * ( FD_P0_8 + ex1 * ( FD_P0_9 + ex1 * FD_P0_10 ) ) ) ) ) ) ) ) ) )
+            f1a = ex1 * ( 1.0_DP + ex1 * ( FD_P1_1 + ex1 * ( FD_P1_2 + ex1 * ( FD_P1_3 + ex1 * ( FD_P1_4 &
+                + ex1 * ( FD_P1_5 + ex1 * ( FD_P1_6 + ex1 * ( FD_P1_7 + ex1 * ( FD_P1_8 + ex1 * ( FD_P1_9 + ex1 * FD_P1_10 ) ) ) ) ) ) ) ) ) )
+            f2a = ex1 * ( 2.0_DP + ex1 * ( FD_P2_1 + ex1 * ( FD_P2_2 + ex1 * ( FD_P2_3 + ex1 * ( FD_P2_4 &
+                + ex1 * ( FD_P2_5 + ex1 * ( FD_P2_6 + ex1 * ( FD_P2_7 + ex1 * ( FD_P2_8 + ex1 * FD_P2_9 ) ) ) ) ) ) ) ) )
+            f0b = ex2 * ( 1.0_DP + ex2 * ( FD_P0_1 + ex2 * ( FD_P0_2 + ex2 * ( FD_P0_3 + ex2 * ( FD_P0_4 &
+                + ex2 * ( FD_P0_5 + ex2 * ( FD_P0_6 + ex2 * ( FD_P0_7 + ex2 * ( FD_P0_8 + ex2 * ( FD_P0_9 + ex2 * FD_P0_10 ) ) ) ) ) ) ) ) ) )
+            f1b = ex2 * ( 1.0_DP + ex2 * ( FD_P1_1 + ex2 * ( FD_P1_2 + ex2 * ( FD_P1_3 + ex2 * ( FD_P1_4 &
+                + ex2 * ( FD_P1_5 + ex2 * ( FD_P1_6 + ex2 * ( FD_P1_7 + ex2 * ( FD_P1_8 + ex2 * ( FD_P1_9 + ex2 * FD_P1_10 ) ) ) ) ) ) ) ) ) )
+            f2b = ex2 * ( 2.0_DP + ex2 * ( FD_P2_1 + ex2 * ( FD_P2_2 + ex2 * ( FD_P2_3 + ex2 * ( FD_P2_4 &
+                + ex2 * ( FD_P2_5 + ex2 * ( FD_P2_6 + ex2 * ( FD_P2_7 + ex2 * ( FD_P2_8 + ex2 * FD_P2_9 ) ) ) ) ) ) ) ) )
+            dF0(i) = f0b - f0a
+            dF1(i) = f1b - f1a
+            dF2(i) = f2b - f2a
+          END DO
+        END IF
+      END IF
+      RETURN
+    END IF
+
+    ! Fast path 2s: Both y1 and y2 in Sommerfeld degenerate limit (>= 46):
+    ! zero EXP calls and cancellation-free polynomial differences.
+    IF( y1Min >= FD_DegenerateCut .AND. y2Min >= FD_DegenerateCut )THEN
+#if !defined(WEAKLIB_OMP_OL) && !defined(WEAKLIB_OACC)
+      !$OMP SIMD PRIVATE(y1i, y2i)
+#endif
+      DO i = 1, n
+        y1i    = y1(i)
+        y2i    = y2(i)
+        dF0(i) = xi
+        dF1(i) = 0.5_DP * xi * ( y1i + y2i )
+        dF2(i) = xi * ( PI_SQ_OVER_3_FD + ONE_THIRD_FD * ( y1i * y1i + y1i * y2i + y2i * y2i ) )
+      END DO
+      RETURN
+    END IF
+
+    ! Fast path 2a: Both y1 and y2 strictly in positive 4-term Dirichlet series (12 <= y < 46).
+    IF( y1Min >= -FD_Series4Cut .AND. y2Min >= -FD_Series4Cut &
+        .AND. y1Max < FD_DegenerateCut .AND. y2Max < FD_DegenerateCut )THEN
+#if !defined(WEAKLIB_OMP_OL) && !defined(WEAKLIB_OACC)
+      !$OMP SIMD PRIVATE(y1i, y2i, y1sq, y2sq, ex1, ex2, f0a, f1a, f2a, f0b, f1b, f2b)
 #endif
       DO i = 1, n
         y1i = y1(i)
@@ -978,126 +1250,30 @@ CONTAINS
           ex2 = EXP( -y2i )
           ex1 = ex2 * ex_mabsxi
         END IF
-        t1 = ex1 * EXP_TWO_FD
-        t2 = ex2 * EXP_TWO_FD
-
-        n0 = F0LowNum_1 + t1 * ( F0LowNum_2 + t1 * ( F0LowNum_3 &
-             + t1 * ( F0LowNum_4 + t1 * F0LowNum_5 ) ) )
-        d0 = F0LowDen_1 + t1 * ( F0LowDen_2 + t1 * ( F0LowDen_3 &
-             + t1 * ( F0LowDen_4 + t1 * F0LowDen_5 ) ) )
-        n1 = F1LowNum_1 + t1 * ( F1LowNum_2 + t1 * ( F1LowNum_3 &
-             + t1 * ( F1LowNum_4 + t1 * F1LowNum_5 ) ) )
-        d1 = F1LowDen_1 + t1 * ( F1LowDen_2 + t1 * ( F1LowDen_3 &
-             + t1 * ( F1LowDen_4 + t1 * F1LowDen_5 ) ) )
-        n2 = F2LowNum_1 + t1 * ( F2LowNum_2 + t1 * ( F2LowNum_3 &
-             + t1 * F2LowNum_4 ) )
-        d2 = F2LowDen_1 + t1 * ( F2LowDen_2 + t1 * ( F2LowDen_3 &
-             + t1 * F2LowDen_4 ) )
-        d01   = d0 * d1
-        inv_d = 1.0_DP / ( d01 * d2 )
-        f0a = ex1 * ( 1.0_DP - ex1 * ( n0 * ( d1 * d2 ) * inv_d ) )
-        f1a = ex1 * ( 1.0_DP - ex1 * ( n1 * ( d0 * d2 ) * inv_d ) )
-        f2a = ex1 * ( 2.0_DP - ex1 * ( n2 * d01 * inv_d ) )
-
-        n0 = F0LowNum_1 + t2 * ( F0LowNum_2 + t2 * ( F0LowNum_3 &
-             + t2 * ( F0LowNum_4 + t2 * F0LowNum_5 ) ) )
-        d0 = F0LowDen_1 + t2 * ( F0LowDen_2 + t2 * ( F0LowDen_3 &
-             + t2 * ( F0LowDen_4 + t2 * F0LowDen_5 ) ) )
-        n1 = F1LowNum_1 + t2 * ( F1LowNum_2 + t2 * ( F1LowNum_3 &
-             + t2 * ( F1LowNum_4 + t2 * F1LowNum_5 ) ) )
-        d1 = F1LowDen_1 + t2 * ( F1LowDen_2 + t2 * ( F1LowDen_3 &
-             + t2 * ( F1LowDen_4 + t2 * F1LowDen_5 ) ) )
-        n2 = F2LowNum_1 + t2 * ( F2LowNum_2 + t2 * ( F2LowNum_3 &
-             + t2 * F2LowNum_4 ) )
-        d2 = F2LowDen_1 + t2 * ( F2LowDen_2 + t2 * ( F2LowDen_3 &
-             + t2 * F2LowDen_4 ) )
-        d01   = d0 * d1
-        inv_d = 1.0_DP / ( d01 * d2 )
-        f0b = ex2 * ( 1.0_DP - ex2 * ( n0 * ( d1 * d2 ) * inv_d ) )
-        f1b = ex2 * ( 1.0_DP - ex2 * ( n1 * ( d0 * d2 ) * inv_d ) )
-        f2b = ex2 * ( 2.0_DP - ex2 * ( n2 * d01 * inv_d ) )
-
-        y1sq = y1i * y1i
-        y2sq = y2i * y2i
-        dF0(i) = ( f0b + y2i ) - ( f0a + y1i )
-        dF1(i) = ( -f1b + PI_SQ_OVER_6_FD + 0.5_DP * y2sq ) - ( -f1a + PI_SQ_OVER_6_FD + 0.5_DP * y1sq )
-        dF2(i) = ( f2b + y2i * ( PI_SQ_OVER_3_FD + ONE_THIRD_FD * y2sq ) ) &
-               - ( f2a + y1i * ( PI_SQ_OVER_3_FD + ONE_THIRD_FD * y1sq ) )
+        f0a    = ex1 * ( 1.0_DP + ex1 * ( FD_C0_2 + ex1 * ( FD_C0_3 + ex1 * FD_C0_4 ) ) )
+        f1a    = ex1 * ( 1.0_DP + ex1 * ( FD_C1_2 + ex1 * ( FD_C1_3 + ex1 * FD_C1_4 ) ) )
+        f2a    = ex1 * ( 2.0_DP + ex1 * ( FD_C2_2 + ex1 * ( FD_C2_3 + ex1 * FD_C2_4 ) ) )
+        f0b    = ex2 * ( 1.0_DP + ex2 * ( FD_C0_2 + ex2 * ( FD_C0_3 + ex2 * FD_C0_4 ) ) )
+        f1b    = ex2 * ( 1.0_DP + ex2 * ( FD_C1_2 + ex2 * ( FD_C1_3 + ex2 * FD_C1_4 ) ) )
+        f2b    = ex2 * ( 2.0_DP + ex2 * ( FD_C2_2 + ex2 * ( FD_C2_3 + ex2 * FD_C2_4 ) ) )
+        dF0(i) = xi + ( f0b - f0a )
+        dF1(i) = 0.5_DP * xi * ( y1i + y2i ) - ( f1b - f1a )
+        dF2(i) = xi * ( PI_SQ_OVER_3_FD + ONE_THIRD_FD * ( y1i * y1i + y1i * y2i + y2i * y2i ) ) + ( f2b - f2a )
       END DO
       RETURN
     END IF
 
-    ! General/mixed row path: still shares a single EXP via ex_mabsxi on every
-    ! individual node where y1(i) and y2(i) share sign with |y| > 2.
-    DO i = 1, n
-      y1i = y1(i)
-      y2i = y2(i)
-      IF( y1i < -2.0_DP .AND. y2i < -2.0_DP )THEN
-        IF( MAX( y1i, y2i ) < FD_UnderflowCut )THEN
-          dF0(i) = 0.0_DP
-          dF1(i) = 0.0_DP
-          dF2(i) = 0.0_DP
-        ELSE
-          IF( xi >= 0.0_DP )THEN
-            ex2 = EXP( y2i )
-            ex1 = ex2 * ex_mabsxi
-          ELSE
-            ex1 = EXP( y1i )
-            ex2 = ex1 * ex_mabsxi
-          END IF
-          IF( y1i <= FD_BoltzmannCut )THEN
-            f0a = ex1
-            f1a = ex1
-            f2a = 2.0_DP * ex1
-          ELSE
-            t1 = ex1 * EXP_TWO_FD
-            n0 = F0LowNum_1 + t1 * ( F0LowNum_2 + t1 * ( F0LowNum_3 &
-                 + t1 * ( F0LowNum_4 + t1 * F0LowNum_5 ) ) )
-            d0 = F0LowDen_1 + t1 * ( F0LowDen_2 + t1 * ( F0LowDen_3 &
-                 + t1 * ( F0LowDen_4 + t1 * F0LowDen_5 ) ) )
-            n1 = F1LowNum_1 + t1 * ( F1LowNum_2 + t1 * ( F1LowNum_3 &
-                 + t1 * ( F1LowNum_4 + t1 * F1LowNum_5 ) ) )
-            d1 = F1LowDen_1 + t1 * ( F1LowDen_2 + t1 * ( F1LowDen_3 &
-                 + t1 * ( F1LowDen_4 + t1 * F1LowDen_5 ) ) )
-            n2 = F2LowNum_1 + t1 * ( F2LowNum_2 + t1 * ( F2LowNum_3 &
-                 + t1 * F2LowNum_4 ) )
-            d2 = F2LowDen_1 + t1 * ( F2LowDen_2 + t1 * ( F2LowDen_3 &
-                 + t1 * F2LowDen_4 ) )
-            d01   = d0 * d1
-            inv_d = 1.0_DP / ( d01 * d2 )
-            f0a = ex1 * ( 1.0_DP - ex1 * ( n0 * ( d1 * d2 ) * inv_d ) )
-            f1a = ex1 * ( 1.0_DP - ex1 * ( n1 * ( d0 * d2 ) * inv_d ) )
-            f2a = ex1 * ( 2.0_DP - ex1 * ( n2 * d01 * inv_d ) )
-          END IF
-          IF( y2i <= FD_BoltzmannCut )THEN
-            f0b = ex2
-            f1b = ex2
-            f2b = 2.0_DP * ex2
-          ELSE
-            t2 = ex2 * EXP_TWO_FD
-            n0 = F0LowNum_1 + t2 * ( F0LowNum_2 + t2 * ( F0LowNum_3 &
-                 + t2 * ( F0LowNum_4 + t2 * F0LowNum_5 ) ) )
-            d0 = F0LowDen_1 + t2 * ( F0LowDen_2 + t2 * ( F0LowDen_3 &
-                 + t2 * ( F0LowDen_4 + t2 * F0LowDen_5 ) ) )
-            n1 = F1LowNum_1 + t2 * ( F1LowNum_2 + t2 * ( F1LowNum_3 &
-                 + t2 * ( F1LowNum_4 + t2 * F1LowNum_5 ) ) )
-            d1 = F1LowDen_1 + t2 * ( F1LowDen_2 + t2 * ( F1LowDen_3 &
-                 + t2 * ( F1LowDen_4 + t2 * F1LowDen_5 ) ) )
-            n2 = F2LowNum_1 + t2 * ( F2LowNum_2 + t2 * ( F2LowNum_3 &
-                 + t2 * F2LowNum_4 ) )
-            d2 = F2LowDen_1 + t2 * ( F2LowDen_2 + t2 * ( F2LowDen_3 &
-                 + t2 * F2LowDen_4 ) )
-            d01   = d0 * d1
-            inv_d = 1.0_DP / ( d01 * d2 )
-            f0b = ex2 * ( 1.0_DP - ex2 * ( n0 * ( d1 * d2 ) * inv_d ) )
-            f1b = ex2 * ( 1.0_DP - ex2 * ( n1 * ( d0 * d2 ) * inv_d ) )
-            f2b = ex2 * ( 2.0_DP - ex2 * ( n2 * d01 * inv_d ) )
-          END IF
-          dF0(i) = f0b - f0a
-          dF1(i) = f1b - f1a
-          dF2(i) = f2b - f2a
+    ! Fast path 2: Both y1 and y2 strictly positive (> 2): shared EXP + division-free polynomials.
+    IF( y1Min > 2.0_DP .AND. y2Min > 2.0_DP )THEN
+      DO i = 1, n
+        y1i = y1(i)
+        y2i = y2(i)
+        IF( y1i >= FD_DegenerateCut .AND. y2i >= FD_DegenerateCut )THEN
+          dF0(i) = xi
+          dF1(i) = 0.5_DP * xi * ( y1i + y2i )
+          dF2(i) = xi * ( PI_SQ_OVER_3_FD + ONE_THIRD_FD * ( y1i * y1i + y1i * y2i + y2i * y2i ) )
+          CYCLE
         END IF
-      ELSE IF( y1i > 2.0_DP .AND. y2i > 2.0_DP .AND. y1i < FD_DegenerateCut .AND. y2i < FD_DegenerateCut )THEN
         IF( xi >= 0.0_DP )THEN
           ex1 = EXP( -y1i )
           ex2 = ex1 * ex_mabsxi
@@ -1105,57 +1281,70 @@ CONTAINS
           ex2 = EXP( -y2i )
           ex1 = ex2 * ex_mabsxi
         END IF
-        t1 = ex1 * EXP_TWO_FD
-        n0 = F0LowNum_1 + t1 * ( F0LowNum_2 + t1 * ( F0LowNum_3 &
-             + t1 * ( F0LowNum_4 + t1 * F0LowNum_5 ) ) )
-        d0 = F0LowDen_1 + t1 * ( F0LowDen_2 + t1 * ( F0LowDen_3 &
-             + t1 * ( F0LowDen_4 + t1 * F0LowDen_5 ) ) )
-        n1 = F1LowNum_1 + t1 * ( F1LowNum_2 + t1 * ( F1LowNum_3 &
-             + t1 * ( F1LowNum_4 + t1 * F1LowNum_5 ) ) )
-        d1 = F1LowDen_1 + t1 * ( F1LowDen_2 + t1 * ( F1LowDen_3 &
-             + t1 * ( F1LowDen_4 + t1 * F1LowDen_5 ) ) )
-        n2 = F2LowNum_1 + t1 * ( F2LowNum_2 + t1 * ( F2LowNum_3 &
-             + t1 * F2LowNum_4 ) )
-        d2 = F2LowDen_1 + t1 * ( F2LowDen_2 + t1 * ( F2LowDen_3 &
-             + t1 * F2LowDen_4 ) )
-        d01   = d0 * d1
-        inv_d = 1.0_DP / ( d01 * d2 )
-        f0a = ex1 * ( 1.0_DP - ex1 * ( n0 * ( d1 * d2 ) * inv_d ) )
-        f1a = ex1 * ( 1.0_DP - ex1 * ( n1 * ( d0 * d2 ) * inv_d ) )
-        f2a = ex1 * ( 2.0_DP - ex1 * ( n2 * d01 * inv_d ) )
+        IF( y1i >= -FD_Series4Cut .AND. y2i >= -FD_Series4Cut )THEN
+          f0a = ex1 * ( 1.0_DP + ex1 * ( FD_C0_2 + ex1 * ( FD_C0_3 + ex1 * FD_C0_4 ) ) )
+          f1a = ex1 * ( 1.0_DP + ex1 * ( FD_C1_2 + ex1 * ( FD_C1_3 + ex1 * FD_C1_4 ) ) )
+          f2a = ex1 * ( 2.0_DP + ex1 * ( FD_C2_2 + ex1 * ( FD_C2_3 + ex1 * FD_C2_4 ) ) )
+          f0b = ex2 * ( 1.0_DP + ex2 * ( FD_C0_2 + ex2 * ( FD_C0_3 + ex2 * FD_C0_4 ) ) )
+          f1b = ex2 * ( 1.0_DP + ex2 * ( FD_C1_2 + ex2 * ( FD_C1_3 + ex2 * FD_C1_4 ) ) )
+          f2b = ex2 * ( 2.0_DP + ex2 * ( FD_C2_2 + ex2 * ( FD_C2_3 + ex2 * FD_C2_4 ) ) )
+        ELSE
+          f0a = ex1 * ( 1.0_DP + ex1 * ( FD_P0_1 + ex1 * ( FD_P0_2 + ex1 * ( FD_P0_3 + ex1 * ( FD_P0_4 &
+              + ex1 * ( FD_P0_5 + ex1 * ( FD_P0_6 + ex1 * ( FD_P0_7 + ex1 * ( FD_P0_8 + ex1 * ( FD_P0_9 + ex1 * FD_P0_10 ) ) ) ) ) ) ) ) ) )
+          f1a = ex1 * ( 1.0_DP + ex1 * ( FD_P1_1 + ex1 * ( FD_P1_2 + ex1 * ( FD_P1_3 + ex1 * ( FD_P1_4 &
+              + ex1 * ( FD_P1_5 + ex1 * ( FD_P1_6 + ex1 * ( FD_P1_7 + ex1 * ( FD_P1_8 + ex1 * ( FD_P1_9 + ex1 * FD_P1_10 ) ) ) ) ) ) ) ) ) )
+          f2a = ex1 * ( 2.0_DP + ex1 * ( FD_P2_1 + ex1 * ( FD_P2_2 + ex1 * ( FD_P2_3 + ex1 * ( FD_P2_4 &
+              + ex1 * ( FD_P2_5 + ex1 * ( FD_P2_6 + ex1 * ( FD_P2_7 + ex1 * ( FD_P2_8 + ex1 * FD_P2_9 ) ) ) ) ) ) ) ) )
+          f0b = ex2 * ( 1.0_DP + ex2 * ( FD_P0_1 + ex2 * ( FD_P0_2 + ex2 * ( FD_P0_3 + ex2 * ( FD_P0_4 &
+              + ex2 * ( FD_P0_5 + ex2 * ( FD_P0_6 + ex2 * ( FD_P0_7 + ex2 * ( FD_P0_8 + ex2 * ( FD_P0_9 + ex2 * FD_P0_10 ) ) ) ) ) ) ) ) ) )
+          f1b = ex2 * ( 1.0_DP + ex2 * ( FD_P1_1 + ex2 * ( FD_P1_2 + ex2 * ( FD_P1_3 + ex2 * ( FD_P1_4 &
+              + ex2 * ( FD_P1_5 + ex2 * ( FD_P1_6 + ex2 * ( FD_P1_7 + ex2 * ( FD_P1_8 + ex2 * ( FD_P1_9 + ex2 * FD_P1_10 ) ) ) ) ) ) ) ) ) )
+          f2b = ex2 * ( 2.0_DP + ex2 * ( FD_P2_1 + ex2 * ( FD_P2_2 + ex2 * ( FD_P2_3 + ex2 * ( FD_P2_4 &
+              + ex2 * ( FD_P2_5 + ex2 * ( FD_P2_6 + ex2 * ( FD_P2_7 + ex2 * ( FD_P2_8 + ex2 * FD_P2_9 ) ) ) ) ) ) ) ) )
+        END IF
+        dF0(i) = xi + ( f0b - f0a )
+        dF1(i) = 0.5_DP * xi * ( y1i + y2i ) - ( f1b - f1a )
+        dF2(i) = xi * ( PI_SQ_OVER_3_FD + ONE_THIRD_FD * ( y1i * y1i + y1i * y2i + y2i * y2i ) ) + ( f2b - f2a )
+      END DO
+      RETURN
+    END IF
 
-        t2 = ex2 * EXP_TWO_FD
-        n0 = F0LowNum_1 + t2 * ( F0LowNum_2 + t2 * ( F0LowNum_3 &
-             + t2 * ( F0LowNum_4 + t2 * F0LowNum_5 ) ) )
-        d0 = F0LowDen_1 + t2 * ( F0LowDen_2 + t2 * ( F0LowDen_3 &
-             + t2 * ( F0LowDen_4 + t2 * F0LowDen_5 ) ) )
-        n1 = F1LowNum_1 + t2 * ( F1LowNum_2 + t2 * ( F1LowNum_3 &
-             + t2 * ( F1LowNum_4 + t2 * F1LowNum_5 ) ) )
-        d1 = F1LowDen_1 + t2 * ( F1LowDen_2 + t2 * ( F1LowDen_3 &
-             + t2 * ( F1LowDen_4 + t2 * F1LowDen_5 ) ) )
-        n2 = F2LowNum_1 + t2 * ( F2LowNum_2 + t2 * ( F2LowNum_3 &
-             + t2 * F2LowNum_4 ) )
-        d2 = F2LowDen_1 + t2 * ( F2LowDen_2 + t2 * ( F2LowDen_3 &
-             + t2 * F2LowDen_4 ) )
-        d01   = d0 * d1
-        inv_d = 1.0_DP / ( d01 * d2 )
-        f0b = ex2 * ( 1.0_DP - ex2 * ( n0 * ( d1 * d2 ) * inv_d ) )
-        f1b = ex2 * ( 1.0_DP - ex2 * ( n1 * ( d0 * d2 ) * inv_d ) )
-        f2b = ex2 * ( 2.0_DP - ex2 * ( n2 * d01 * inv_d ) )
-
-        y1sq = y1i * y1i
-        y2sq = y2i * y2i
-        dF0(i) = ( f0b + y2i ) - ( f0a + y1i )
-        dF1(i) = ( -f1b + PI_SQ_OVER_6_FD + 0.5_DP * y2sq ) - ( -f1a + PI_SQ_OVER_6_FD + 0.5_DP * y1sq )
-        dF2(i) = ( f2b + y2i * ( PI_SQ_OVER_3_FD + ONE_THIRD_FD * y2sq ) ) &
-               - ( f2a + y1i * ( PI_SQ_OVER_3_FD + ONE_THIRD_FD * y1sq ) )
+    ! Fast path 3: Any remaining row (mixed signs or straddling [-2, 2]):
+    ! skip F012z_Row_Fukushima on any side whose entire row underflows (< -745).
+    IF( n <= nPairBufMax )THEN
+      IF( y1Max < FD_UnderflowCut )THEN
+        CALL F012z_Row_Fukushima( n, y2, dF0, dF1, dF2 )
+      ELSE IF( y2Max < FD_UnderflowCut )THEN
+        CALL F012z_Row_Fukushima( n, y1, f0a_v(1:n), f1a_v(1:n), f2a_v(1:n) )
+#if !defined(WEAKLIB_OMP_OL) && !defined(WEAKLIB_OACC)
+        !$OMP SIMD
+#endif
+        DO i = 1, n
+          dF0(i) = -f0a_v(i)
+          dF1(i) = -f1a_v(i)
+          dF2(i) = -f2a_v(i)
+        END DO
       ELSE
-        CALL F012z_Fukushima( y1i, f0a, f1a, f2a )
-        CALL F012z_Fukushima( y2i, f0b, f1b, f2b )
-        dF0(i) = f0b - f0a
-        dF1(i) = f1b - f1a
-        dF2(i) = f2b - f2a
+        CALL F012z_Row_Fukushima( n, y1, f0a_v(1:n), f1a_v(1:n), f2a_v(1:n) )
+        CALL F012z_Row_Fukushima( n, y2, f0b_v(1:n), f1b_v(1:n), f2b_v(1:n) )
+#if !defined(WEAKLIB_OMP_OL) && !defined(WEAKLIB_OACC)
+        !$OMP SIMD
+#endif
+        DO i = 1, n
+          dF0(i) = f0b_v(i) - f0a_v(i)
+          dF1(i) = f1b_v(i) - f1a_v(i)
+          dF2(i) = f2b_v(i) - f2a_v(i)
+        END DO
       END IF
+      RETURN
+    END IF
+
+    DO i = 1, n
+      CALL F012z_Fukushima( y1(i), f0a, f1a, f2a )
+      CALL F012z_Fukushima( y2(i), f0b, f1b, f2b )
+      dF0(i) = f0b - f0a
+      dF1(i) = f1b - f1a
+      dF2(i) = f2b - f2a
     END DO
 
   END SUBROUTINE F012z_Pair_Row_Fukushima

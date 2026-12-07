@@ -46,6 +46,11 @@ MODULE wlGeneralLeptonScatteringModuleThornadoInterface
   !   Negative E_minus marks kinematically inactive (iTh, iE1, iE3) nodes.
   REAL(DP), ALLOCATABLE    :: E_minus_Scat(:, :, :, :)
   REAL(DP), ALLOCATABLE    :: E_minus_Scat_Min(:, :, :)
+  ! Contiguous stride-1 (iTh, 1:3, iE1, iE3) slices for fused LFE/LFC evaluation
+  ! eliminating 49 KB transposed cache-stride misses on A_Scat/B_Scat/C_Scat(:,2,iE3,iE1).
+  REAL(DP), ALLOCATABLE    :: ABC_LFE(:, :, :, :)
+  REAL(DP), ALLOCATABLE    :: ABC_LFC(:, :, :, :)
+  REAL(DP), ALLOCATABLE    :: E_minus_LFC(:, :, :)
   REAL(DP), ALLOCATABLE    :: E_minus_IMD(:, :, :)
   REAL(DP), ALLOCATABLE    :: E_plus_IMD(:, :, :)
   REAL(DP), ALLOCATABLE    :: E_minus_IMD_Min(:, :)
@@ -87,6 +92,7 @@ MODULE wlGeneralLeptonScatteringModuleThornadoInterface
 #if defined(WEAKLIB_OMP_OL)
     !$OMP DECLARE TARGET( iProcessMin, iProcessMax, nE2_Lepton, &
     !$OMP   A_Scat, B_Scat, C_Scat, A_IMD, B_IMD, C_IMD, &
+    !$OMP   ABC_LFE, ABC_LFC, E_minus_LFC, &
     !$OMP   E_minus_Scat, E_minus_Scat_Min, E_minus_IMD, E_plus_IMD, &
     !$OMP   E_minus_IMD_Min, IMD_ActiveCount, LegWeight_L01, &
     !$OMP   nThetaScattering, xa_cos_theta, wa_cos_theta, &
@@ -96,6 +102,7 @@ MODULE wlGeneralLeptonScatteringModuleThornadoInterface
 #elif defined(WEAKLIB_OACC)
     !$ACC DECLARE CREATE( iProcessMin, iProcessMax, nE2_Lepton, &
     !$ACC   A_Scat, B_Scat, C_Scat, A_IMD, B_IMD, C_IMD, &
+    !$ACC   ABC_LFE, ABC_LFC, E_minus_LFC, &
     !$ACC   E_minus_Scat, E_minus_Scat_Min, E_minus_IMD, E_plus_IMD, &
     !$ACC   E_minus_IMD_Min, IMD_ActiveCount, LegWeight_L01, &
     !$ACC   nThetaScattering, xa_cos_theta, wa_cos_theta, &
@@ -109,6 +116,8 @@ MODULE wlGeneralLeptonScatteringModuleThornadoInterface
   PUBLIC :: CalculateAllRout
   PUBLIC :: CalculateAllPhout
   PUBLIC :: CalculateDirectLeptonGrid_L0
+  PUBLIC :: CalculateDirectLeptonRow_L0
+  PUBLIC :: CalculateDirectLeptonPair_L0
   PUBLIC :: CalculateAllRoutIntegrated
 
 CONTAINS
@@ -170,6 +179,11 @@ CONTAINS
     ALLOCATE( C_Scat(nThetaScattering, 3, 2, 2, nE1, nE3) )
     ALLOCATE( E_minus_Scat(nThetaScattering, 4, nE1, nE3) )
     ALLOCATE( E_minus_Scat_Min(4, nE1, nE3) )
+    ALLOCATE( ABC_LFE(nThetaScattering, 3, nE1, nE3) )
+    IF ( nE1 == nE3 ) THEN
+      ALLOCATE( ABC_LFC(nThetaScattering, 3, nE1, nE3) )
+      ALLOCATE( E_minus_LFC(nThetaScattering, nE1, nE3) )
+    END IF
 
     IF (IncludeIMD) THEN
       ! The two charge-conjugate baths share their kinematic coefficients.
@@ -298,6 +312,24 @@ CONTAINS
       ENDDO
     ENDDO
 
+    DO iE3 = 1, nE3
+      DO iE1 = 1, nE1
+        ABC_LFE(:, 1, iE1, iE3) = A_Scat(:, 1, iE1, iE3)
+        ABC_LFE(:, 2, iE1, iE3) = B_Scat(:, 1, iABC_el, iABC_mu, iE1, iE3)
+        ABC_LFE(:, 3, iE1, iE3) = C_Scat(:, 1, iABC_el, iABC_mu, iE1, iE3)
+      END DO
+    END DO
+    IF ( nE1 == nE3 ) THEN
+      DO iE3 = 1, nE3
+        DO iE1 = 1, nE1
+          ABC_LFC(:, 1, iE1, iE3)  = A_Scat(:, 2, iE3, iE1)
+          ABC_LFC(:, 2, iE1, iE3)  = B_Scat(:, 2, iABC_mu, iABC_el, iE3, iE1)
+          ABC_LFC(:, 3, iE1, iE3)  = C_Scat(:, 2, iABC_mu, iABC_el, iE3, iE1)
+          E_minus_LFC(:, iE1, iE3) = E_minus_Scat(:, 4, iE3, iE1)
+        END DO
+      END DO
+    END IF
+
     ! --- Preallocate collinear grids (generated ONCE, reused every call) ---
     ALLOCATE( xa_GLeg_ref(nE2_Lepton), wa_GLeg_ref(nE2_Lepton) )
     ALLOCATE( xa_GLag(nE2_Lepton),     wa_GLag(nE2_Lepton) )
@@ -381,23 +413,29 @@ CONTAINS
     END IF
 
 #if defined(WEAKLIB_OMP_OL)
-    !$OMP TARGET ENTER DATA MAP( to: A_Scat, B_Scat, C_Scat, &
+    !$OMP TARGET ENTER DATA MAP( to: A_Scat, B_Scat, C_Scat, ABC_LFE, &
     !$OMP   E_minus_Scat, E_minus_Scat_Min, LegWeight_L01, &
     !$OMP   xa_cos_theta, wa_cos_theta, xa_GLeg_ref, wa_GLeg_ref, &
     !$OMP   xa_GLag, wa_GLag, MassPairDistinct, iDistinctMap, &
     !$OMP   ChosenToTrueCaseMap, lam1, lam2, lam3, &
     !$OMP   iProcessMin, iProcessMax, nE2_Lepton, nThetaScattering, nDistinctCases )
+    IF( nE1 == nE3 )THEN
+    !$OMP TARGET ENTER DATA MAP( to: ABC_LFC, E_minus_LFC )
+    END IF
     IF( IncludeIMD )THEN
     !$OMP TARGET ENTER DATA MAP( to: A_IMD, B_IMD, C_IMD, &
     !$OMP   E_minus_IMD, E_plus_IMD, E_minus_IMD_Min, IMD_ActiveCount )
     END IF
 #elif defined(WEAKLIB_OACC)
-    !$ACC UPDATE DEVICE( A_Scat, B_Scat, C_Scat, &
+    !$ACC UPDATE DEVICE( A_Scat, B_Scat, C_Scat, ABC_LFE, &
     !$ACC   E_minus_Scat, E_minus_Scat_Min, LegWeight_L01, &
     !$ACC   xa_cos_theta, wa_cos_theta, xa_GLeg_ref, wa_GLeg_ref, &
     !$ACC   xa_GLag, wa_GLag, MassPairDistinct, iDistinctMap, &
     !$ACC   ChosenToTrueCaseMap, lam1, lam2, lam3, &
     !$ACC   iProcessMin, iProcessMax, nE2_Lepton, nThetaScattering, nDistinctCases )
+    IF( nE1 == nE3 )THEN
+    !$ACC UPDATE DEVICE( ABC_LFC, E_minus_LFC )
+    END IF
     IF( IncludeIMD )THEN
     !$ACC UPDATE DEVICE( A_IMD, B_IMD, C_IMD, &
     !$ACC   E_minus_IMD, E_plus_IMD, E_minus_IMD_Min, IMD_ActiveCount )
@@ -410,19 +448,23 @@ CONTAINS
   SUBROUTINE FinalizeGeneralScatteringKernels()
 
 #if defined(WEAKLIB_OMP_OL)
-    !$OMP TARGET EXIT DATA MAP( delete: A_Scat, B_Scat, C_Scat, &
+    !$OMP TARGET EXIT DATA MAP( delete: A_Scat, B_Scat, C_Scat, ABC_LFE, &
     !$OMP   E_minus_Scat, E_minus_Scat_Min, LegWeight_L01, &
     !$OMP   xa_cos_theta, wa_cos_theta, xa_GLeg_ref, wa_GLeg_ref, &
     !$OMP   xa_GLag, wa_GLag, MassPairDistinct, iDistinctMap, &
     !$OMP   ChosenToTrueCaseMap, lam1, lam2, lam3, &
     !$OMP   iProcessMin, iProcessMax, nE2_Lepton, nThetaScattering, nDistinctCases )
+    IF( ALLOCATED(ABC_LFC) )THEN
+    !$OMP TARGET EXIT DATA MAP( delete: ABC_LFC, E_minus_LFC )
+    END IF
     IF( ALLOCATED(A_IMD) )THEN
     !$OMP TARGET EXIT DATA MAP( delete: A_IMD, B_IMD, C_IMD, &
     !$OMP   E_minus_IMD, E_plus_IMD, E_minus_IMD_Min, IMD_ActiveCount )
     END IF
 #endif
 
-    DEALLOCATE( lam1, lam2, lam3, A_Scat, B_Scat, C_Scat )
+    DEALLOCATE( lam1, lam2, lam3, A_Scat, B_Scat, C_Scat, ABC_LFE )
+    IF ( ALLOCATED(ABC_LFC) ) DEALLOCATE( ABC_LFC, E_minus_LFC )
     DEALLOCATE( E_minus_Scat, E_minus_Scat_Min, LegWeight_L01 )
     DEALLOCATE( xa_cos_theta, wa_cos_theta )
     DEALLOCATE( xa_GLeg_ref, wa_GLeg_ref, xa_GLag, wa_GLag )
@@ -771,28 +813,55 @@ CONTAINS
     !$ACC ROUTINE SEQ
 #endif
     ! Evaluates all enabled direct (on-the-fly) zeroth-moment general-lepton kernels
-    ! over the full (nE, nE) energy grid at a single thermodynamic state (T, Mu_e, Mu_mu) [MeV]:
-    !   DirectEnabled(1): NES (e-, e+ upper triangle iE1 >= iE3 -> Scattering(iE3,iE1,1:nS,1))
-    !   DirectEnabled(2): NMS (mu-, mu+ upper triangle iE1 >= iE3 -> Scattering(iE3,iE1,1:nS,2))
-    !   DirectEnabled(3): LFE (processes 25, 27, R1-only -> Flavor(iE1,iE3,1:2,1))
-    !   DirectEnabled(4): LFC (processes 29, 31, R2-only -> Flavor(iE1,iE3,1:2,2))
-    !   DirectEnabled(5): IMD (processes 33, 34, exact upper-triangle symmetry -> Flavor(:,:,1:2,3))
-    ! Uses precomputed kinematic bounds, hoisted thermodynamic invariants, stride-1
-    ! angular contractions, and zero automatic arrays (CPU & GPU compatible).
+    ! over the full (nE, nE) energy grid at a single thermodynamic state (T, Mu_e, Mu_mu) [MeV]
+    ! by looping over independent energy rows iE3 = 1..nE (identical to GPU row kernel).
     INTEGER,  INTENT(IN)    :: nE, nS
     REAL(DP), INTENT(IN)    :: EnergyMeV(nE), T, Mu_e, Mu_mu, NativeKernelScale
     LOGICAL,  INTENT(IN)    :: DirectEnabled(5)
     REAL(DP), INTENT(INOUT) :: Scattering(nE, nE, nS, 2)
     REAL(DP), INTENT(INOUT) :: Flavor(nE, nE, 2, 3)
 
+    INTEGER :: iE3
+
+    IF( .NOT. ANY(DirectEnabled) ) RETURN
+    DO iE3 = 1, nE
+      CALL CalculateDirectLeptonRow_L0 &
+        ( iE3, EnergyMeV, nE, nS, T, Mu_e, Mu_mu, DirectEnabled, NativeKernelScale, Scattering, Flavor )
+    END DO
+  END SUBROUTINE CalculateDirectLeptonGrid_L0
+
+
+  SUBROUTINE CalculateDirectLeptonRow_L0 &
+    ( iE3, EnergyMeV, nE, nS, T, Mu_e, Mu_mu, DirectEnabled, NativeKernelScale, Scattering, Flavor )
+#if defined(WEAKLIB_OMP_OL)
+    !$OMP DECLARE TARGET
+#elif defined(WEAKLIB_OACC)
+    !$ACC ROUTINE SEQ
+#endif
+    ! Evaluates one energy row iE3 (1..nE) of all enabled direct (on-the-fly)
+    ! zeroth-moment general-lepton kernels at a single thermodynamic state (T, Mu_e, Mu_mu) [MeV]:
+    !   DirectEnabled(1): NES (e-, e+ upper triangle iE1 >= iE3 -> Scattering(iE3,iE1,1:nS,1))
+    !   DirectEnabled(2): NMS (mu-, mu+ upper triangle iE1 >= iE3 -> Scattering(iE3,iE1,1:nS,2))
+    !   DirectEnabled(3): LFE (processes 25, 27, R1-only -> Flavor(iE1,iE3,1:2,1))
+    !   DirectEnabled(4): LFC (processes 29, 31, R2-only -> Flavor(iE3,iE1,1:2,2) if fused, else (iE1,iE3))
+    !   DirectEnabled(5): IMD (processes 33, 34, disjoint unordered pairs with MIN(a,b)=iE3 -> Flavor(:,:,1:2,3))
+    ! Every output element is uniquely owned by a single iE3, enabling race-free
+    ! COLLAPSE(2) (iE3, iSub) execution on GPU while remaining bit-for-bit identical to CPU.
+    INTEGER,  INTENT(IN)    :: iE3, nE, nS
+    REAL(DP), INTENT(IN)    :: EnergyMeV(nE), T, Mu_e, Mu_mu, NativeKernelScale
+    LOGICAL,  INTENT(IN)    :: DirectEnabled(5)
+    REAL(DP), INTENT(INOUT) :: Scattering(nE, nE, nS, 2)
+    REAL(DP), INTENT(INOUT) :: Flavor(nE, nE, 2, 3)
+
     INTEGER,  PARAMETER :: nThetaBufMax = 64
+    REAL(DP), PARAMETER :: ConjBathUnderflowGap = 65.0_DP ! exp(-65) ~ 5.9e-29 << eps_mach
     REAL(DP) :: InvT, T2, T3, MuE_T, MuM_T, Scale0, dE_T, SumE_T
-    REAL(DP) :: eta1, etap1, eta2, etap2, xi, fg, fg2, wTh, Em, Ep
+    REAL(DP) :: eta1, etap1, eta2, etap2, xi, fg, fg2, wTh, Em, Ep, zMaxA, zMaxB
     REAL(DP) :: I0v, I1v, I2v, I0m, I1m, I2m, I0p, I1p, I2p
     REAL(DP) :: I0w(nThetaBufMax), I1w(nThetaBufMax), I2w(nThetaBufMax)
     REAL(DP) :: I0w2(nThetaBufMax), I1w2(nThetaBufMax), I2w2(nThetaBufMax)
     REAL(DP) :: R1a, R2a, R3a, R1b, R2b, R3b, Val1, Val2, LamScale, LamScale2
-    INTEGER  :: nTh, iE1, iE3, iTh, iS, RawProc, idx1, idx2, iPart, iMP, iIdx, iCh
+    INTEGER  :: nTh, iE1, iTh, iS, RawProc, idx1, idx2, iPart, iMP, iIdx, iCh
     LOGICAL  :: IsSmallXi, ActiveA, ActiveB, UseRowBuf
 
     IF( .NOT. ANY(DirectEnabled) ) RETURN
@@ -817,110 +886,146 @@ CONTAINS
       eta1 = MERGE( MuE_T, MuM_T, iPart == 1 )
       eta2 = -eta1
 
-      DO iE3 = 1, nE
-        DO iE1 = iE3, nE
-          IF( E_minus_Scat_Min(iMP, iE1, iE3) > 0.5_DP * HUGE(1.0_DP) ) CYCLE
-          dE_T      = ( EnergyMeV(iE3) - EnergyMeV(iE1) ) * InvT
-          etap1     = eta1 + dE_T
-          etap2     = eta2 + dE_T
-          xi        = dE_T
-          IsSmallXi = ( ABS(xi) <= LeptonBalanceSeriesThreshold )
-          IF( IsSmallXi )THEN
-            fg = 0.0_DP
-          ELSE
-            fg = Eval_f_gamma( xi )
-            IF( fg == 0.0_DP ) CYCLE
+      DO iE1 = iE3, nE
+        IF( E_minus_Scat_Min(iMP, iE1, iE3) > 0.5_DP * HUGE(1.0_DP) ) CYCLE
+        dE_T      = ( EnergyMeV(iE3) - EnergyMeV(iE1) ) * InvT
+        etap1     = eta1 + dE_T
+        etap2     = eta2 + dE_T
+        xi        = dE_T
+        IsSmallXi = ( ABS(xi) <= LeptonBalanceSeriesThreshold )
+        IF( IsSmallXi )THEN
+          fg = 0.0_DP
+        ELSE
+          fg = Eval_f_gamma( xi )
+          IF( fg == 0.0_DP ) CYCLE
+        END IF
+
+        Em      = E_minus_Scat_Min(iMP, iE1, iE3) * InvT
+        zMaxA   = MAX(eta1, etap1) - Em
+        zMaxB   = MAX(eta2, etap2) - Em
+        ActiveA = ( zMaxA >= Direct_UnderflowCut )
+        ActiveB = ( zMaxB >= Direct_UnderflowCut )
+        IF( .NOT. (ActiveA .OR. ActiveB) ) CYCLE
+
+        ! Exact binary64 conjugate-bath pruning: Val1 + Val2 drops the suppressed
+        ! conjugate bath when its occupation is < exp(-65) ~ 5.9e-29 of the dominant bath.
+        IF( ActiveA .AND. ActiveB )THEN
+          IF( zMaxB < MIN( 0.0_DP, zMaxA ) - ConjBathUnderflowGap )THEN
+            ActiveB = .FALSE.
+          ELSE IF( zMaxA < MIN( 0.0_DP, zMaxB ) - ConjBathUnderflowGap )THEN
+            ActiveA = .FALSE.
           END IF
+        END IF
 
-          Em      = E_minus_Scat_Min(iMP, iE1, iE3) * InvT
-          ActiveA = ( MAX(eta1, etap1) - Em >= Direct_UnderflowCut )
-          ActiveB = ( MAX(eta2, etap2) - Em >= Direct_UnderflowCut )
-          IF( .NOT. (ActiveA .OR. ActiveB) ) CYCLE
+        R1a = 0.0_DP
+        R2a = 0.0_DP
+        R3a = 0.0_DP
+        R1b = 0.0_DP
+        R2b = 0.0_DP
+        R3b = 0.0_DP
 
-          R1a = 0.0_DP
-          R2a = 0.0_DP
-          R3a = 0.0_DP
-          R1b = 0.0_DP
-          R2b = 0.0_DP
-          R3b = 0.0_DP
-
-          IF( UseRowBuf )THEN
-            IF( ActiveA )THEN
-              CALL Compute_Is_Integrals_Row &
-                ( nTh, E_minus_Scat(:, iMP, iE1, iE3), wa_cos_theta, InvT, T, T2, T3, &
-                  eta1, etap1, xi, IsSmallXi, fg, I0w(1:nTh), I1w(1:nTh), I2w(1:nTh) )
+        IF( UseRowBuf )THEN
+          IF( ActiveA .AND. ActiveB )THEN
+            CALL Compute_Is_Integrals_Row &
+              ( nTh, E_minus_Scat(:, iMP, iE1, iE3), wa_cos_theta, InvT, T, T2, T3, &
+                eta1, etap1, xi, IsSmallXi, fg, I0w(1:nTh), I1w(1:nTh), I2w(1:nTh) )
+            CALL Compute_Is_Integrals_Row &
+              ( nTh, E_minus_Scat(:, iMP, iE1, iE3), wa_cos_theta, InvT, T, T2, T3, &
+                eta2, etap2, xi, IsSmallXi, fg, I0w2(1:nTh), I1w2(1:nTh), I2w2(1:nTh) )
+            ! Fuse e-/mu- and e+/mu+ contractions to read A_Scat/B_Scat/C_Scat once.
 #if !defined(WEAKLIB_OMP_OL) && !defined(WEAKLIB_OACC)
-              !$OMP SIMD REDUCTION(+:R1a,R2a,R3a)
+            !$OMP SIMD REDUCTION(+:R1a,R2a,R3a,R1b,R2b,R3b)
 #endif
-              DO iTh = 1, nTh
-                R1a = R1a + A_Scat(iTh, 1, iE1, iE3)*I2w(iTh) &
-                          + B_Scat(iTh, 1, iIdx, iIdx, iE1, iE3)*I1w(iTh) &
-                          + C_Scat(iTh, 1, iIdx, iIdx, iE1, iE3)*I0w(iTh)
-                R2a = R2a + A_Scat(iTh, 2, iE1, iE3)*I2w(iTh) &
-                          + B_Scat(iTh, 2, iIdx, iIdx, iE1, iE3)*I1w(iTh) &
-                          + C_Scat(iTh, 2, iIdx, iIdx, iE1, iE3)*I0w(iTh)
-                R3a = R3a + C_Scat(iTh, 3, iIdx, iIdx, iE1, iE3)*I0w(iTh)
-              END DO
-            END IF
-            IF( ActiveB )THEN
-              CALL Compute_Is_Integrals_Row &
-                ( nTh, E_minus_Scat(:, iMP, iE1, iE3), wa_cos_theta, InvT, T, T2, T3, &
-                  eta2, etap2, xi, IsSmallXi, fg, I0w(1:nTh), I1w(1:nTh), I2w(1:nTh) )
-#if !defined(WEAKLIB_OMP_OL) && !defined(WEAKLIB_OACC)
-              !$OMP SIMD REDUCTION(+:R1b,R2b,R3b)
-#endif
-              DO iTh = 1, nTh
-                R1b = R1b + A_Scat(iTh, 1, iE1, iE3)*I2w(iTh) &
-                          + B_Scat(iTh, 1, iIdx, iIdx, iE1, iE3)*I1w(iTh) &
-                          + C_Scat(iTh, 1, iIdx, iIdx, iE1, iE3)*I0w(iTh)
-                R2b = R2b + A_Scat(iTh, 2, iE1, iE3)*I2w(iTh) &
-                          + B_Scat(iTh, 2, iIdx, iIdx, iE1, iE3)*I1w(iTh) &
-                          + C_Scat(iTh, 2, iIdx, iIdx, iE1, iE3)*I0w(iTh)
-                R3b = R3b + C_Scat(iTh, 3, iIdx, iIdx, iE1, iE3)*I0w(iTh)
-              END DO
-            END IF
-          ELSE
             DO iTh = 1, nTh
-              Em = E_minus_Scat(iTh, iMP, iE1, iE3)
-              IF( Em < 0.0_DP ) CYCLE
-              wTh = wa_cos_theta(iTh)
-              IF( ActiveA )THEN
-                CALL Compute_Is_Integrals_Pre( Em * InvT, T, T2, T3, eta1, etap1, xi, IsSmallXi, fg, I0v, I1v, I2v )
-                I0v = I0v * wTh
-                I1v = I1v * wTh
-                I2v = I2v * wTh
-                R1a = R1a + A_Scat(iTh, 1, iE1, iE3)*I2v &
-                          + B_Scat(iTh, 1, iIdx, iIdx, iE1, iE3)*I1v &
-                          + C_Scat(iTh, 1, iIdx, iIdx, iE1, iE3)*I0v
-                R2a = R2a + A_Scat(iTh, 2, iE1, iE3)*I2v &
-                          + B_Scat(iTh, 2, iIdx, iIdx, iE1, iE3)*I1v &
-                          + C_Scat(iTh, 2, iIdx, iIdx, iE1, iE3)*I0v
-                R3a = R3a + C_Scat(iTh, 3, iIdx, iIdx, iE1, iE3)*I0v
-              END IF
-              IF( ActiveB )THEN
-                CALL Compute_Is_Integrals_Pre( Em * InvT, T, T2, T3, eta2, etap2, xi, IsSmallXi, fg, I0v, I1v, I2v )
-                I0v = I0v * wTh
-                I1v = I1v * wTh
-                I2v = I2v * wTh
-                R1b = R1b + A_Scat(iTh, 1, iE1, iE3)*I2v &
-                          + B_Scat(iTh, 1, iIdx, iIdx, iE1, iE3)*I1v &
-                          + C_Scat(iTh, 1, iIdx, iIdx, iE1, iE3)*I0v
-                R2b = R2b + A_Scat(iTh, 2, iE1, iE3)*I2v &
-                          + B_Scat(iTh, 2, iIdx, iIdx, iE1, iE3)*I1v &
-                          + C_Scat(iTh, 2, iIdx, iIdx, iE1, iE3)*I0v
-                R3b = R3b + C_Scat(iTh, 3, iIdx, iIdx, iE1, iE3)*I0v
-              END IF
+              R1a = R1a + A_Scat(iTh, 1, iE1, iE3)*I2w(iTh) &
+                        + B_Scat(iTh, 1, iIdx, iIdx, iE1, iE3)*I1w(iTh) &
+                        + C_Scat(iTh, 1, iIdx, iIdx, iE1, iE3)*I0w(iTh)
+              R2a = R2a + A_Scat(iTh, 2, iE1, iE3)*I2w(iTh) &
+                        + B_Scat(iTh, 2, iIdx, iIdx, iE1, iE3)*I1w(iTh) &
+                        + C_Scat(iTh, 2, iIdx, iIdx, iE1, iE3)*I0w(iTh)
+              R3a = R3a + C_Scat(iTh, 3, iIdx, iIdx, iE1, iE3)*I0w(iTh)
+              R1b = R1b + A_Scat(iTh, 1, iE1, iE3)*I2w2(iTh) &
+                        + B_Scat(iTh, 1, iIdx, iIdx, iE1, iE3)*I1w2(iTh) &
+                        + C_Scat(iTh, 1, iIdx, iIdx, iE1, iE3)*I0w2(iTh)
+              R2b = R2b + A_Scat(iTh, 2, iE1, iE3)*I2w2(iTh) &
+                        + B_Scat(iTh, 2, iIdx, iIdx, iE1, iE3)*I1w2(iTh) &
+                        + C_Scat(iTh, 2, iIdx, iIdx, iE1, iE3)*I0w2(iTh)
+              R3b = R3b + C_Scat(iTh, 3, iIdx, iIdx, iE1, iE3)*I0w2(iTh)
+            END DO
+          ELSE IF( ActiveA )THEN
+            CALL Compute_Is_Integrals_Row &
+              ( nTh, E_minus_Scat(:, iMP, iE1, iE3), wa_cos_theta, InvT, T, T2, T3, &
+                eta1, etap1, xi, IsSmallXi, fg, I0w(1:nTh), I1w(1:nTh), I2w(1:nTh) )
+#if !defined(WEAKLIB_OMP_OL) && !defined(WEAKLIB_OACC)
+            !$OMP SIMD REDUCTION(+:R1a,R2a,R3a)
+#endif
+            DO iTh = 1, nTh
+              R1a = R1a + A_Scat(iTh, 1, iE1, iE3)*I2w(iTh) &
+                        + B_Scat(iTh, 1, iIdx, iIdx, iE1, iE3)*I1w(iTh) &
+                        + C_Scat(iTh, 1, iIdx, iIdx, iE1, iE3)*I0w(iTh)
+              R2a = R2a + A_Scat(iTh, 2, iE1, iE3)*I2w(iTh) &
+                        + B_Scat(iTh, 2, iIdx, iIdx, iE1, iE3)*I1w(iTh) &
+                        + C_Scat(iTh, 2, iIdx, iIdx, iE1, iE3)*I0w(iTh)
+              R3a = R3a + C_Scat(iTh, 3, iIdx, iIdx, iE1, iE3)*I0w(iTh)
+            END DO
+          ELSE IF( ActiveB )THEN
+            CALL Compute_Is_Integrals_Row &
+              ( nTh, E_minus_Scat(:, iMP, iE1, iE3), wa_cos_theta, InvT, T, T2, T3, &
+                eta2, etap2, xi, IsSmallXi, fg, I0w(1:nTh), I1w(1:nTh), I2w(1:nTh) )
+#if !defined(WEAKLIB_OMP_OL) && !defined(WEAKLIB_OACC)
+            !$OMP SIMD REDUCTION(+:R1b,R2b,R3b)
+#endif
+            DO iTh = 1, nTh
+              R1b = R1b + A_Scat(iTh, 1, iE1, iE3)*I2w(iTh) &
+                        + B_Scat(iTh, 1, iIdx, iIdx, iE1, iE3)*I1w(iTh) &
+                        + C_Scat(iTh, 1, iIdx, iIdx, iE1, iE3)*I0w(iTh)
+              R2b = R2b + A_Scat(iTh, 2, iE1, iE3)*I2w(iTh) &
+                        + B_Scat(iTh, 2, iIdx, iIdx, iE1, iE3)*I1w(iTh) &
+                        + C_Scat(iTh, 2, iIdx, iIdx, iE1, iE3)*I0w(iTh)
+              R3b = R3b + C_Scat(iTh, 3, iIdx, iIdx, iE1, iE3)*I0w(iTh)
             END DO
           END IF
-
-          DO iS = 1, nS
-            RawProc = 1 + 12 * (iPart - 1) + 2 * (iS - 1)
-            idx1 = RawProc - iProcessMin + 1
-            idx2 = idx1 + 1
-            Val1 = MAX( 0.0_DP, (lam1(idx1)*R1a + lam2(idx1)*R2a + lam3(idx1)*R3a) * Scale0 )
-            Val2 = MAX( 0.0_DP, (lam1(idx2)*R1b + lam2(idx2)*R2b + lam3(idx2)*R3b) * Scale0 )
-            Scattering(iE3, iE1, iS, iPart) = Val1 + Val2
+        ELSE
+          DO iTh = 1, nTh
+            Em = E_minus_Scat(iTh, iMP, iE1, iE3)
+            IF( Em < 0.0_DP ) CYCLE
+            wTh = wa_cos_theta(iTh)
+            IF( ActiveA )THEN
+              CALL Compute_Is_Integrals_Pre( Em * InvT, T, T2, T3, eta1, etap1, xi, IsSmallXi, fg, I0v, I1v, I2v )
+              I0v = I0v * wTh
+              I1v = I1v * wTh
+              I2v = I2v * wTh
+              R1a = R1a + A_Scat(iTh, 1, iE1, iE3)*I2v &
+                        + B_Scat(iTh, 1, iIdx, iIdx, iE1, iE3)*I1v &
+                        + C_Scat(iTh, 1, iIdx, iIdx, iE1, iE3)*I0v
+              R2a = R2a + A_Scat(iTh, 2, iE1, iE3)*I2v &
+                        + B_Scat(iTh, 2, iIdx, iIdx, iE1, iE3)*I1v &
+                        + C_Scat(iTh, 2, iIdx, iIdx, iE1, iE3)*I0v
+              R3a = R3a + C_Scat(iTh, 3, iIdx, iIdx, iE1, iE3)*I0v
+            END IF
+            IF( ActiveB )THEN
+              CALL Compute_Is_Integrals_Pre( Em * InvT, T, T2, T3, eta2, etap2, xi, IsSmallXi, fg, I0v, I1v, I2v )
+              I0v = I0v * wTh
+              I1v = I1v * wTh
+              I2v = I2v * wTh
+              R1b = R1b + A_Scat(iTh, 1, iE1, iE3)*I2v &
+                        + B_Scat(iTh, 1, iIdx, iIdx, iE1, iE3)*I1v &
+                        + C_Scat(iTh, 1, iIdx, iIdx, iE1, iE3)*I0v
+              R2b = R2b + A_Scat(iTh, 2, iE1, iE3)*I2v &
+                        + B_Scat(iTh, 2, iIdx, iIdx, iE1, iE3)*I1v &
+                        + C_Scat(iTh, 2, iIdx, iIdx, iE1, iE3)*I0v
+              R3b = R3b + C_Scat(iTh, 3, iIdx, iIdx, iE1, iE3)*I0v
+            END IF
           END DO
+        END IF
+
+        DO iS = 1, nS
+          RawProc = 1 + 12 * (iPart - 1) + 2 * (iS - 1)
+          idx1 = RawProc - iProcessMin + 1
+          idx2 = idx1 + 1
+          Val1 = MAX( 0.0_DP, (lam1(idx1)*R1a + lam2(idx1)*R2a + lam3(idx1)*R3a) * Scale0 )
+          Val2 = MAX( 0.0_DP, (lam1(idx2)*R1b + lam2(idx2)*R2b + lam3(idx2)*R3b) * Scale0 )
+          Scattering(iE3, iE1, iS, iPart) = Val1 + Val2
         END DO
       END DO
     END DO
@@ -933,74 +1038,71 @@ CONTAINS
     IF( DirectEnabled(3) .AND. DirectEnabled(4) .AND. UseRowBuf )THEN
       LamScale  = lam1(25 - iProcessMin + 1) * Scale0
       LamScale2 = lam2(29 - iProcessMin + 1) * Scale0
-      DO iE3 = 1, nE
-        DO iE1 = 1, nE
-          IF( E_minus_Scat_Min(3, iE1, iE3) > 0.5_DP * HUGE(1.0_DP) ) CYCLE
-          dE_T = ( EnergyMeV(iE3) - EnergyMeV(iE1) ) * InvT
-          Em   = E_minus_Scat_Min(3, iE1, iE3) * InvT
+      DO iE1 = 1, nE
+        IF( E_minus_Scat_Min(3, iE1, iE3) > 0.5_DP * HUGE(1.0_DP) ) CYCLE
+        dE_T = ( EnergyMeV(iE3) - EnergyMeV(iE1) ) * InvT
+        Em   = E_minus_Scat_Min(3, iE1, iE3) * InvT
 
-          DO iCh = 1, 2
-            IF( iCh == 1 )THEN
-              ! LFE ch1 (i_em_mm) <-> LFC ch2 (i_mm_em) at transposed (iE3, iE1)
-              eta1  =  MuE_T
-              etap1 =  MuM_T + dE_T
-              eta2  =  MuM_T
-              etap2 =  MuE_T - dE_T
-            ELSE
-              ! LFE ch2 (i_ep_mp) <-> LFC ch1 (i_mp_ep) at transposed (iE3, iE1)
-              eta1  = -MuE_T
-              etap1 = -MuM_T + dE_T
-              eta2  = -MuM_T
-              etap2 = -MuE_T - dE_T
-            END IF
-            IF( MAX(eta1, etap1) - Em < Direct_UnderflowCut ) CYCLE
-            xi        = etap1 - eta1
-            IsSmallXi = ( ABS(xi) <= LeptonBalanceSeriesThreshold )
-            IF( IsSmallXi )THEN
-              fg  = 0.0_DP
-              fg2 = 0.0_DP
-            ELSE
-              fg  = Eval_f_gamma(  xi )
-              fg2 = Eval_f_gamma( -xi )
-              IF( fg == 0.0_DP .AND. fg2 == 0.0_DP ) CYCLE
-            END IF
+        DO iCh = 1, 2
+          IF( iCh == 1 )THEN
+            ! LFE ch1 (i_em_mm) <-> LFC ch2 (i_mm_em) at transposed (iE3, iE1)
+            eta1  =  MuE_T
+            etap1 =  MuM_T + dE_T
+            eta2  =  MuM_T
+            etap2 =  MuE_T - dE_T
+          ELSE
+            ! LFE ch2 (i_ep_mp) <-> LFC ch1 (i_mp_ep) at transposed (iE3, iE1)
+            eta1  = -MuE_T
+            etap1 = -MuM_T + dE_T
+            eta2  = -MuM_T
+            etap2 = -MuE_T - dE_T
+          END IF
+          IF( MAX(eta1, etap1) - Em < Direct_UnderflowCut ) CYCLE
+          xi        = etap1 - eta1
+          IsSmallXi = ( ABS(xi) <= LeptonBalanceSeriesThreshold )
+          IF( IsSmallXi )THEN
+            fg  = 0.0_DP
+            fg2 = 0.0_DP
+          ELSE
+            fg  = Eval_f_gamma(  xi )
+            fg2 = Eval_f_gamma( -xi )
+            IF( fg == 0.0_DP .AND. fg2 == 0.0_DP ) CYCLE
+          END IF
 
-            CALL Compute_Is_Integrals_Pair_Row &
-              ( nTh, E_minus_Scat(:, 3, iE1, iE3), E_minus_Scat(:, 4, iE3, iE1), wa_cos_theta, &
-                InvT, T, T2, T3, eta1, etap1, eta2, etap2, xi, IsSmallXi, fg, fg2, &
-                I0w(1:nTh), I1w(1:nTh), I2w(1:nTh), I0w2(1:nTh), I1w2(1:nTh), I2w2(1:nTh) )
+          CALL Compute_Is_Integrals_Pair_Row &
+            ( nTh, E_minus_Scat(:, 3, iE1, iE3), E_minus_LFC(:, iE1, iE3), wa_cos_theta, &
+              InvT, T, T2, T3, eta1, etap1, eta2, etap2, xi, IsSmallXi, fg, fg2, &
+              I0w(1:nTh), I1w(1:nTh), I2w(1:nTh), I0w2(1:nTh), I1w2(1:nTh), I2w2(1:nTh) )
 
-            IF( IsSmallXi .OR. fg /= 0.0_DP )THEN
-              R1a = 0.0_DP
+          IF( IsSmallXi .OR. fg /= 0.0_DP )THEN
+            R1a = 0.0_DP
 #if !defined(WEAKLIB_OMP_OL) && !defined(WEAKLIB_OACC)
-              !$OMP SIMD REDUCTION(+:R1a)
+            !$OMP SIMD REDUCTION(+:R1a)
 #endif
-              DO iTh = 1, nTh
-                R1a = R1a + A_Scat(iTh, 1, iE1, iE3)*I2w(iTh) &
-                          + B_Scat(iTh, 1, iABC_el, iABC_mu, iE1, iE3)*I1w(iTh) &
-                          + C_Scat(iTh, 1, iABC_el, iABC_mu, iE1, iE3)*I0w(iTh)
-              END DO
-              Flavor(iE1, iE3, iCh, 1) = MAX( 0.0_DP, R1a * LamScale )
-            END IF
-            IF( IsSmallXi .OR. fg2 /= 0.0_DP )THEN
-              R2a = 0.0_DP
+            DO iTh = 1, nTh
+              R1a = R1a + ABC_LFE(iTh, 1, iE1, iE3)*I2w(iTh) &
+                        + ABC_LFE(iTh, 2, iE1, iE3)*I1w(iTh) &
+                        + ABC_LFE(iTh, 3, iE1, iE3)*I0w(iTh)
+            END DO
+            Flavor(iE1, iE3, iCh, 1) = MAX( 0.0_DP, R1a * LamScale )
+          END IF
+          IF( IsSmallXi .OR. fg2 /= 0.0_DP )THEN
+            R2a = 0.0_DP
 #if !defined(WEAKLIB_OMP_OL) && !defined(WEAKLIB_OACC)
-              !$OMP SIMD REDUCTION(+:R2a)
+            !$OMP SIMD REDUCTION(+:R2a)
 #endif
-              DO iTh = 1, nTh
-                R2a = R2a + A_Scat(iTh, 2, iE3, iE1)*I2w2(iTh) &
-                          + B_Scat(iTh, 2, iABC_mu, iABC_el, iE3, iE1)*I1w2(iTh) &
-                          + C_Scat(iTh, 2, iABC_mu, iABC_el, iE3, iE1)*I0w2(iTh)
-              END DO
-              Flavor(iE3, iE1, 3 - iCh, 2) = MAX( 0.0_DP, R2a * LamScale2 )
-            END IF
-          END DO
+            DO iTh = 1, nTh
+              R2a = R2a + ABC_LFC(iTh, 1, iE1, iE3)*I2w2(iTh) &
+                        + ABC_LFC(iTh, 2, iE1, iE3)*I1w2(iTh) &
+                        + ABC_LFC(iTh, 3, iE1, iE3)*I0w2(iTh)
+            END DO
+            Flavor(iE3, iE1, 3 - iCh, 2) = MAX( 0.0_DP, R2a * LamScale2 )
+          END IF
         END DO
       END DO
     ELSE
-    IF( DirectEnabled(3) )THEN
-      LamScale = lam1(25 - iProcessMin + 1) * Scale0
-      DO iE3 = 1, nE
+      IF( DirectEnabled(3) )THEN
+        LamScale = lam1(25 - iProcessMin + 1) * Scale0
         DO iE1 = 1, nE
           IF( E_minus_Scat_Min(3, iE1, iE3) > 0.5_DP * HUGE(1.0_DP) ) CYCLE
           dE_T = ( EnergyMeV(iE3) - EnergyMeV(iE1) ) * InvT
@@ -1048,16 +1150,10 @@ CONTAINS
             Flavor(iE1, iE3, iCh, 1) = MAX( 0.0_DP, R1a * LamScale )
           END DO
         END DO
-      END DO
-    END IF
+      END IF
 
-    ! -------------------------------------------------------------------
-    ! 4. LFC (processes 29 -> i_mp_ep, 31 -> i_mm_em; lam2 = lam2_LFC, lam1=lam3=0)
-    !    Only R2 contraction is needed.
-    ! -------------------------------------------------------------------
-    IF( DirectEnabled(4) )THEN
-      LamScale = lam2(29 - iProcessMin + 1) * Scale0
-      DO iE3 = 1, nE
+      IF( DirectEnabled(4) )THEN
+        LamScale = lam2(29 - iProcessMin + 1) * Scale0
         DO iE1 = 1, nE
           IF( E_minus_Scat_Min(4, iE1, iE3) > 0.5_DP * HUGE(1.0_DP) ) CYCLE
           dE_T = ( EnergyMeV(iE3) - EnergyMeV(iE1) ) * InvT
@@ -1107,98 +1203,489 @@ CONTAINS
             Flavor(iE1, iE3, iCh, 2) = MAX( 0.0_DP, R2a * LamScale )
           END DO
         END DO
-      END DO
-    END IF
+      END IF
     END IF
 
     ! -------------------------------------------------------------------
     ! 5. IMD (processes 33 -> i_IMD_m, 34 -> i_IMD_p; lam2 = lam2_LFC, lam1=lam3=0)
-    !    Exact (iE1, iE3) <-> (iE3, iE1) symmetry: I_s(E1,-E3) is symmetric in
-    !    (E1, E3) and A/B/C_IMD(:,2,iE3,iE1) == A/B/C_IMD(:,1,iE1,iE3).
-    !    Looping over iE1 >= iE3 evaluates both (iE1,iE3) and (iE3,iE1) at half cost.
+    !    Exact (iE1, iE3) <-> (iE3, iE1) symmetry: looping over iE1 >= iE3
+    !    evaluates both (iE1,iE3) and (iE3,iE1) and is pairwise disjoint across iE3.
     ! -------------------------------------------------------------------
     IF( DirectEnabled(5) )THEN
       LamScale = lam2(33 - iProcessMin + 1) * Scale0
-      DO iE3 = 1, nE
-        DO iE1 = iE3, nE
-          IF( IMD_ActiveCount(iE1, iE3) == 0 ) CYCLE
-          SumE_T = ( EnergyMeV(iE1) + EnergyMeV(iE3) ) * InvT
-          Em     = E_minus_IMD_Min(iE1, iE3) * InvT
+      DO iE1 = iE3, nE
+        IF( IMD_ActiveCount(iE1, iE3) == 0 ) CYCLE
+        SumE_T = ( EnergyMeV(iE1) + EnergyMeV(iE3) ) * InvT
+        Em     = E_minus_IMD_Min(iE1, iE3) * InvT
 
-          DO iCh = 1, 2
-            IF( iCh == 1 )THEN
-              eta1  =  MuE_T
-              etap1 =  MuM_T - SumE_T
-            ELSE
-              eta1  = -MuE_T
-              etap1 = -MuM_T - SumE_T
-            END IF
-            IF( MAX(eta1, etap1) - Em < Direct_UnderflowCut ) CYCLE
-            xi        = etap1 - eta1
-            IsSmallXi = ( ABS(xi) <= LeptonBalanceSeriesThreshold )
-            IF( IsSmallXi )THEN
-              fg = 0.0_DP
-            ELSE
-              fg = Eval_f_gamma( xi )
-              IF( fg == 0.0_DP ) CYCLE
-            END IF
+        DO iCh = 1, 2
+          IF( iCh == 1 )THEN
+            eta1  =  MuE_T
+            etap1 =  MuM_T - SumE_T
+          ELSE
+            eta1  = -MuE_T
+            etap1 = -MuM_T - SumE_T
+          END IF
+          IF( MAX(eta1, etap1) - Em < Direct_UnderflowCut ) CYCLE
+          xi        = etap1 - eta1
+          IsSmallXi = ( ABS(xi) <= LeptonBalanceSeriesThreshold )
+          IF( IsSmallXi )THEN
+            fg = 0.0_DP
+          ELSE
+            fg = Eval_f_gamma( xi )
+            IF( fg == 0.0_DP ) CYCLE
+          END IF
 
-            R1a = 0.0_DP
-            R2a = 0.0_DP
-            IF( UseRowBuf )THEN
-              CALL Compute_Is_Integrals_IMD_Row &
-                ( nTh, E_minus_IMD(:, iE1, iE3), E_plus_IMD(:, iE1, iE3), wa_cos_theta, &
-                  InvT, T, T2, T3, eta1, etap1, xi, IsSmallXi, fg, I0w(1:nTh), I1w(1:nTh), I2w(1:nTh) )
-              IF( iE1 == iE3 )THEN
+          R1a = 0.0_DP
+          R2a = 0.0_DP
+          IF( UseRowBuf )THEN
+            CALL Compute_Is_Integrals_IMD_Row &
+              ( nTh, E_minus_IMD(:, iE1, iE3), E_plus_IMD(:, iE1, iE3), wa_cos_theta, &
+                InvT, T, T2, T3, eta1, etap1, xi, IsSmallXi, fg, I0w(1:nTh), I1w(1:nTh), I2w(1:nTh) )
+            IF( iE1 == iE3 )THEN
 #if !defined(WEAKLIB_OMP_OL) && !defined(WEAKLIB_OACC)
-                !$OMP SIMD REDUCTION(+:R2a)
+              !$OMP SIMD REDUCTION(+:R2a)
 #endif
-                DO iTh = 1, nTh
-                  R2a = R2a + A_IMD(iTh, 2, iE1, iE3)*I2w(iTh) &
-                            + B_IMD(iTh, 2, iE1, iE3)*I1w(iTh) &
-                            + C_IMD(iTh, 2, iE1, iE3)*I0w(iTh)
-                END DO
-                Flavor(iE1, iE1, iCh, 3) = MAX( 0.0_DP, R2a * LamScale )
-              ELSE
-#if !defined(WEAKLIB_OMP_OL) && !defined(WEAKLIB_OACC)
-                !$OMP SIMD REDUCTION(+:R1a,R2a)
-#endif
-                DO iTh = 1, nTh
-                  R1a = R1a + A_IMD(iTh, 1, iE1, iE3)*I2w(iTh) &
-                            + B_IMD(iTh, 1, iE1, iE3)*I1w(iTh) &
-                            + C_IMD(iTh, 1, iE1, iE3)*I0w(iTh)
-                  R2a = R2a + A_IMD(iTh, 2, iE1, iE3)*I2w(iTh) &
-                            + B_IMD(iTh, 2, iE1, iE3)*I1w(iTh) &
-                            + C_IMD(iTh, 2, iE1, iE3)*I0w(iTh)
-                END DO
-                Flavor(iE1, iE3, iCh, 3) = MAX( 0.0_DP, R2a * LamScale )
-                Flavor(iE3, iE1, iCh, 3) = MAX( 0.0_DP, R1a * LamScale )
-              END IF
-            ELSE
               DO iTh = 1, nTh
-                Ep = E_minus_IMD(iTh, iE1, iE3)
-                IF( Ep < 0.0_DP ) CYCLE
-                CALL Compute_Is_Integrals_Pre( Ep * InvT, T, T2, T3, eta1, etap1, xi, IsSmallXi, fg, I0m, I1m, I2m )
-                CALL Compute_Is_Integrals_Pre( E_plus_IMD(iTh, iE1, iE3) * InvT, &
-                                               T, T2, T3, eta1, etap1, xi, IsSmallXi, fg, I0p, I1p, I2p )
-                wTh = wa_cos_theta(iTh)
-                I0v = ( I0m - I0p ) * wTh
-                I1v = ( I1m - I1p ) * wTh
-                I2v = ( I2m - I2p ) * wTh
-                IF( iE1 /= iE3 )THEN
-                  R1a = R1a + A_IMD(iTh, 1, iE1, iE3)*I2v + B_IMD(iTh, 1, iE1, iE3)*I1v + C_IMD(iTh, 1, iE1, iE3)*I0v
-                END IF
-                R2a = R2a + A_IMD(iTh, 2, iE1, iE3)*I2v + B_IMD(iTh, 2, iE1, iE3)*I1v + C_IMD(iTh, 2, iE1, iE3)*I0v
+                R2a = R2a + A_IMD(iTh, 2, iE1, iE3)*I2w(iTh) &
+                          + B_IMD(iTh, 2, iE1, iE3)*I1w(iTh) &
+                          + C_IMD(iTh, 2, iE1, iE3)*I0w(iTh)
+              END DO
+              Flavor(iE1, iE1, iCh, 3) = MAX( 0.0_DP, R2a * LamScale )
+            ELSE
+#if !defined(WEAKLIB_OMP_OL) && !defined(WEAKLIB_OACC)
+              !$OMP SIMD REDUCTION(+:R1a,R2a)
+#endif
+              DO iTh = 1, nTh
+                R1a = R1a + A_IMD(iTh, 1, iE1, iE3)*I2w(iTh) &
+                          + B_IMD(iTh, 1, iE1, iE3)*I1w(iTh) &
+                          + C_IMD(iTh, 1, iE1, iE3)*I0w(iTh)
+                R2a = R2a + A_IMD(iTh, 2, iE1, iE3)*I2w(iTh) &
+                          + B_IMD(iTh, 2, iE1, iE3)*I1w(iTh) &
+                          + C_IMD(iTh, 2, iE1, iE3)*I0w(iTh)
               END DO
               Flavor(iE1, iE3, iCh, 3) = MAX( 0.0_DP, R2a * LamScale )
-              IF( iE1 /= iE3 ) Flavor(iE3, iE1, iCh, 3) = MAX( 0.0_DP, R1a * LamScale )
+              Flavor(iE3, iE1, iCh, 3) = MAX( 0.0_DP, R1a * LamScale )
             END IF
-          END DO
+          ELSE
+            DO iTh = 1, nTh
+              Ep = E_minus_IMD(iTh, iE1, iE3)
+              IF( Ep < 0.0_DP ) CYCLE
+              CALL Compute_Is_Integrals_Pre( Ep * InvT, T, T2, T3, eta1, etap1, xi, IsSmallXi, fg, I0m, I1m, I2m )
+              CALL Compute_Is_Integrals_Pre( E_plus_IMD(iTh, iE1, iE3) * InvT, &
+                                             T, T2, T3, eta1, etap1, xi, IsSmallXi, fg, I0p, I1p, I2p )
+              wTh = wa_cos_theta(iTh)
+              I0v = ( I0m - I0p ) * wTh
+              I1v = ( I1m - I1p ) * wTh
+              I2v = ( I2m - I2p ) * wTh
+              IF( iE1 /= iE3 )THEN
+                R1a = R1a + A_IMD(iTh, 1, iE1, iE3)*I2v + B_IMD(iTh, 1, iE1, iE3)*I1v + C_IMD(iTh, 1, iE1, iE3)*I0v
+              END IF
+              R2a = R2a + A_IMD(iTh, 2, iE1, iE3)*I2v + B_IMD(iTh, 2, iE1, iE3)*I1v + C_IMD(iTh, 2, iE1, iE3)*I0v
+            END DO
+            Flavor(iE1, iE3, iCh, 3) = MAX( 0.0_DP, R2a * LamScale )
+            IF( iE1 /= iE3 ) Flavor(iE3, iE1, iCh, 3) = MAX( 0.0_DP, R1a * LamScale )
+          END IF
         END DO
       END DO
     END IF
 
-  END SUBROUTINE CalculateDirectLeptonGrid_L0
+  END SUBROUTINE CalculateDirectLeptonRow_L0
+
+
+  SUBROUTINE CalculateDirectLeptonPair_L0 &
+    ( iE1, iE3, E1, E3, nS, T, Mu_e, Mu_mu, DirectEnabled, NativeKernelScale, &
+      ScatPair, LFE_Pair, LFC_Pair, LFC_IsTransposed, IMD_Pair, IMD_TransPair )
+#if defined(WEAKLIB_OMP_OL)
+    !$OMP DECLARE TARGET
+#elif defined(WEAKLIB_OACC)
+    !$ACC ROUTINE SEQ
+#endif
+    ! Evaluates all enabled direct (on-the-fly) zeroth-moment general-lepton kernels
+    ! for a single (iE1, iE3) energy pair at thermodynamic state (T, Mu_e, Mu_mu) [MeV].
+    ! Race-free for COLLAPSE(3) (iE1, iE3, iX) execution on GPU, with bit-for-bit
+    ! identical quadrature and conjugate-bath algebra to CalculateDirectLeptonRow_L0.
+    INTEGER,  INTENT(IN)  :: iE1, iE3, nS
+    REAL(DP), INTENT(IN)  :: E1, E3, T, Mu_e, Mu_mu, NativeKernelScale
+    LOGICAL,  INTENT(IN)  :: DirectEnabled(5)
+    REAL(DP), INTENT(OUT) :: ScatPair(6, 2)
+    REAL(DP), INTENT(OUT) :: LFE_Pair(2), LFC_Pair(2)
+    LOGICAL,  INTENT(OUT) :: LFC_IsTransposed
+    REAL(DP), INTENT(OUT) :: IMD_Pair(2), IMD_TransPair(2)
+
+    INTEGER,  PARAMETER :: nThetaBufMax = 64
+    REAL(DP), PARAMETER :: ConjBathUnderflowGap = 65.0_DP ! exp(-65) ~ 5.9e-29 << eps_mach
+    REAL(DP) :: InvT, T2, T3, MuE_T, MuM_T, Scale0, dE_T, SumE_T
+    REAL(DP) :: eta1, etap1, eta2, etap2, xi, fg, fg2, wTh, Em, Ep, zMaxA, zMaxB
+    REAL(DP) :: I0v, I1v, I2v, I0m, I1m, I2m, I0p, I1p, I2p
+    REAL(DP) :: I0w(nThetaBufMax), I1w(nThetaBufMax), I2w(nThetaBufMax)
+    REAL(DP) :: I0w2(nThetaBufMax), I1w2(nThetaBufMax), I2w2(nThetaBufMax)
+    REAL(DP) :: R1a, R2a, R3a, R1b, R2b, R3b, Val1, Val2, LamScale, LamScale2
+    INTEGER  :: nTh, iTh, iS, RawProc, idx1, idx2, iPart, iMP, iIdx, iCh
+    LOGICAL  :: IsSmallXi, ActiveA, ActiveB, UseRowBuf
+
+    ScatPair         = 0.0_DP
+    LFE_Pair         = 0.0_DP
+    LFC_Pair         = 0.0_DP
+    LFC_IsTransposed = .FALSE.
+    IMD_Pair         = 0.0_DP
+    IMD_TransPair    = 0.0_DP
+    IF( .NOT. ANY(DirectEnabled) ) RETURN
+
+    nTh       = nThetaScattering
+    UseRowBuf = ( nTh <= nThetaBufMax )
+    InvT      = 1.0_DP / T
+    T2        = T * T
+    T3        = T2 * T
+    MuE_T     = Mu_e * InvT
+    MuM_T     = Mu_mu * InvT
+    Scale0    = 0.5_DP * conv_fac * NativeKernelScale
+    dE_T      = ( E3 - E1 ) * InvT
+
+    ! 1 & 2. NES (iPart=1) and NMS (iPart=2), upper triangle iE1 >= iE3 only.
+    IF( iE1 >= iE3 )THEN
+      DO iPart = 1, 2
+        IF( .NOT. DirectEnabled(iPart) ) CYCLE
+        iMP  = iPart
+        IF( E_minus_Scat_Min(iMP, iE1, iE3) > 0.5_DP * HUGE(1.0_DP) ) CYCLE
+        iIdx = MERGE( iABC_el, iABC_mu, iPart == 1 )
+        eta1 = MERGE( MuE_T, MuM_T, iPart == 1 )
+        eta2 = -eta1
+
+        etap1     = eta1 + dE_T
+        etap2     = eta2 + dE_T
+        xi        = dE_T
+        IsSmallXi = ( ABS(xi) <= LeptonBalanceSeriesThreshold )
+        IF( IsSmallXi )THEN
+          fg = 0.0_DP
+        ELSE
+          fg = Eval_f_gamma( xi )
+          IF( fg == 0.0_DP ) CYCLE
+        END IF
+
+        Em      = E_minus_Scat_Min(iMP, iE1, iE3) * InvT
+        zMaxA   = MAX(eta1, etap1) - Em
+        zMaxB   = MAX(eta2, etap2) - Em
+        ActiveA = ( zMaxA >= Direct_UnderflowCut )
+        ActiveB = ( zMaxB >= Direct_UnderflowCut )
+        IF( .NOT. (ActiveA .OR. ActiveB) ) CYCLE
+
+        IF( ActiveA .AND. ActiveB )THEN
+          IF( zMaxB < MIN( 0.0_DP, zMaxA ) - ConjBathUnderflowGap )THEN
+            ActiveB = .FALSE.
+          ELSE IF( zMaxA < MIN( 0.0_DP, zMaxB ) - ConjBathUnderflowGap )THEN
+            ActiveA = .FALSE.
+          END IF
+        END IF
+
+        R1a = 0.0_DP; R2a = 0.0_DP; R3a = 0.0_DP
+        R1b = 0.0_DP; R2b = 0.0_DP; R3b = 0.0_DP
+
+        IF( UseRowBuf )THEN
+          IF( ActiveA .AND. ActiveB )THEN
+            CALL Compute_Is_Integrals_Row &
+              ( nTh, E_minus_Scat(:, iMP, iE1, iE3), wa_cos_theta, InvT, T, T2, T3, &
+                eta1, etap1, xi, IsSmallXi, fg, I0w(1:nTh), I1w(1:nTh), I2w(1:nTh) )
+            CALL Compute_Is_Integrals_Row &
+              ( nTh, E_minus_Scat(:, iMP, iE1, iE3), wa_cos_theta, InvT, T, T2, T3, &
+                eta2, etap2, xi, IsSmallXi, fg, I0w2(1:nTh), I1w2(1:nTh), I2w2(1:nTh) )
+            DO iTh = 1, nTh
+              R1a = R1a + A_Scat(iTh, 1, iE1, iE3)*I2w(iTh) &
+                        + B_Scat(iTh, 1, iIdx, iIdx, iE1, iE3)*I1w(iTh) &
+                        + C_Scat(iTh, 1, iIdx, iIdx, iE1, iE3)*I0w(iTh)
+              R2a = R2a + A_Scat(iTh, 2, iE1, iE3)*I2w(iTh) &
+                        + B_Scat(iTh, 2, iIdx, iIdx, iE1, iE3)*I1w(iTh) &
+                        + C_Scat(iTh, 2, iIdx, iIdx, iE1, iE3)*I0w(iTh)
+              R3a = R3a + C_Scat(iTh, 3, iIdx, iIdx, iE1, iE3)*I0w(iTh)
+              R1b = R1b + A_Scat(iTh, 1, iE1, iE3)*I2w2(iTh) &
+                        + B_Scat(iTh, 1, iIdx, iIdx, iE1, iE3)*I1w2(iTh) &
+                        + C_Scat(iTh, 1, iIdx, iIdx, iE1, iE3)*I0w2(iTh)
+              R2b = R2b + A_Scat(iTh, 2, iE1, iE3)*I2w2(iTh) &
+                        + B_Scat(iTh, 2, iIdx, iIdx, iE1, iE3)*I1w2(iTh) &
+                        + C_Scat(iTh, 2, iIdx, iIdx, iE1, iE3)*I0w2(iTh)
+              R3b = R3b + C_Scat(iTh, 3, iIdx, iIdx, iE1, iE3)*I0w2(iTh)
+            END DO
+          ELSE IF( ActiveA )THEN
+            CALL Compute_Is_Integrals_Row &
+              ( nTh, E_minus_Scat(:, iMP, iE1, iE3), wa_cos_theta, InvT, T, T2, T3, &
+                eta1, etap1, xi, IsSmallXi, fg, I0w(1:nTh), I1w(1:nTh), I2w(1:nTh) )
+            DO iTh = 1, nTh
+              R1a = R1a + A_Scat(iTh, 1, iE1, iE3)*I2w(iTh) &
+                        + B_Scat(iTh, 1, iIdx, iIdx, iE1, iE3)*I1w(iTh) &
+                        + C_Scat(iTh, 1, iIdx, iIdx, iE1, iE3)*I0w(iTh)
+              R2a = R2a + A_Scat(iTh, 2, iE1, iE3)*I2w(iTh) &
+                        + B_Scat(iTh, 2, iIdx, iIdx, iE1, iE3)*I1w(iTh) &
+                        + C_Scat(iTh, 2, iIdx, iIdx, iE1, iE3)*I0w(iTh)
+              R3a = R3a + C_Scat(iTh, 3, iIdx, iIdx, iE1, iE3)*I0w(iTh)
+            END DO
+          ELSE IF( ActiveB )THEN
+            CALL Compute_Is_Integrals_Row &
+              ( nTh, E_minus_Scat(:, iMP, iE1, iE3), wa_cos_theta, InvT, T, T2, T3, &
+                eta2, etap2, xi, IsSmallXi, fg, I0w(1:nTh), I1w(1:nTh), I2w(1:nTh) )
+            DO iTh = 1, nTh
+              R1b = R1b + A_Scat(iTh, 1, iE1, iE3)*I2w(iTh) &
+                        + B_Scat(iTh, 1, iIdx, iIdx, iE1, iE3)*I1w(iTh) &
+                        + C_Scat(iTh, 1, iIdx, iIdx, iE1, iE3)*I0w(iTh)
+              R2b = R2b + A_Scat(iTh, 2, iE1, iE3)*I2w(iTh) &
+                        + B_Scat(iTh, 2, iIdx, iIdx, iE1, iE3)*I1w(iTh) &
+                        + C_Scat(iTh, 2, iIdx, iIdx, iE1, iE3)*I0w(iTh)
+              R3b = R3b + C_Scat(iTh, 3, iIdx, iIdx, iE1, iE3)*I0w(iTh)
+            END DO
+          END IF
+        ELSE
+          DO iTh = 1, nTh
+            Em = E_minus_Scat(iTh, iMP, iE1, iE3)
+            IF( Em < 0.0_DP ) CYCLE
+            wTh = wa_cos_theta(iTh)
+            IF( ActiveA )THEN
+              CALL Compute_Is_Integrals_Pre( Em * InvT, T, T2, T3, eta1, etap1, xi, IsSmallXi, fg, I0v, I1v, I2v )
+              I0v = I0v * wTh; I1v = I1v * wTh; I2v = I2v * wTh
+              R1a = R1a + A_Scat(iTh, 1, iE1, iE3)*I2v &
+                        + B_Scat(iTh, 1, iIdx, iIdx, iE1, iE3)*I1v &
+                        + C_Scat(iTh, 1, iIdx, iIdx, iE1, iE3)*I0v
+              R2a = R2a + A_Scat(iTh, 2, iE1, iE3)*I2v &
+                        + B_Scat(iTh, 2, iIdx, iIdx, iE1, iE3)*I1v &
+                        + C_Scat(iTh, 2, iIdx, iIdx, iE1, iE3)*I0v
+              R3a = R3a + C_Scat(iTh, 3, iIdx, iIdx, iE1, iE3)*I0v
+            END IF
+            IF( ActiveB )THEN
+              CALL Compute_Is_Integrals_Pre( Em * InvT, T, T2, T3, eta2, etap2, xi, IsSmallXi, fg, I0v, I1v, I2v )
+              I0v = I0v * wTh; I1v = I1v * wTh; I2v = I2v * wTh
+              R1b = R1b + A_Scat(iTh, 1, iE1, iE3)*I2v &
+                        + B_Scat(iTh, 1, iIdx, iIdx, iE1, iE3)*I1v &
+                        + C_Scat(iTh, 1, iIdx, iIdx, iE1, iE3)*I0v
+              R2b = R2b + A_Scat(iTh, 2, iE1, iE3)*I2v &
+                        + B_Scat(iTh, 2, iIdx, iIdx, iE1, iE3)*I1v &
+                        + C_Scat(iTh, 2, iIdx, iIdx, iE1, iE3)*I0v
+              R3b = R3b + C_Scat(iTh, 3, iIdx, iIdx, iE1, iE3)*I0v
+            END IF
+          END DO
+        END IF
+
+        DO iS = 1, nS
+          RawProc = 1 + 12 * (iPart - 1) + 2 * (iS - 1)
+          idx1 = RawProc - iProcessMin + 1
+          idx2 = idx1 + 1
+          Val1 = MAX( 0.0_DP, (lam1(idx1)*R1a + lam2(idx1)*R2a + lam3(idx1)*R3a) * Scale0 )
+          Val2 = MAX( 0.0_DP, (lam1(idx2)*R1b + lam2(idx2)*R2b + lam3(idx2)*R3b) * Scale0 )
+          ScatPair(iS, iPart) = Val1 + Val2
+        END DO
+      END DO
+    END IF
+
+    ! 3 & 4. LFE (25, 27) and LFC (29, 31).
+    IF( DirectEnabled(3) .AND. DirectEnabled(4) .AND. UseRowBuf )THEN
+      LFC_IsTransposed = .TRUE.
+      IF( E_minus_Scat_Min(3, iE1, iE3) <= 0.5_DP * HUGE(1.0_DP) )THEN
+        LamScale  = lam1(25 - iProcessMin + 1) * Scale0
+        LamScale2 = lam2(29 - iProcessMin + 1) * Scale0
+        Em        = E_minus_Scat_Min(3, iE1, iE3) * InvT
+
+        DO iCh = 1, 2
+          IF( iCh == 1 )THEN
+            eta1  =  MuE_T;  etap1 =  MuM_T + dE_T
+            eta2  =  MuM_T;  etap2 =  MuE_T - dE_T
+          ELSE
+            eta1  = -MuE_T;  etap1 = -MuM_T + dE_T
+            eta2  = -MuM_T;  etap2 = -MuE_T - dE_T
+          END IF
+          IF( MAX(eta1, etap1) - Em < Direct_UnderflowCut ) CYCLE
+          xi        = etap1 - eta1
+          IsSmallXi = ( ABS(xi) <= LeptonBalanceSeriesThreshold )
+          IF( IsSmallXi )THEN
+            fg  = 0.0_DP;  fg2 = 0.0_DP
+          ELSE
+            fg  = Eval_f_gamma(  xi )
+            fg2 = Eval_f_gamma( -xi )
+            IF( fg == 0.0_DP .AND. fg2 == 0.0_DP ) CYCLE
+          END IF
+
+          CALL Compute_Is_Integrals_Pair_Row &
+            ( nTh, E_minus_Scat(:, 3, iE1, iE3), E_minus_LFC(:, iE1, iE3), wa_cos_theta, &
+              InvT, T, T2, T3, eta1, etap1, eta2, etap2, xi, IsSmallXi, fg, fg2, &
+              I0w(1:nTh), I1w(1:nTh), I2w(1:nTh), I0w2(1:nTh), I1w2(1:nTh), I2w2(1:nTh) )
+
+          IF( IsSmallXi .OR. fg /= 0.0_DP )THEN
+            R1a = 0.0_DP
+            DO iTh = 1, nTh
+              R1a = R1a + ABC_LFE(iTh, 1, iE1, iE3)*I2w(iTh) &
+                        + ABC_LFE(iTh, 2, iE1, iE3)*I1w(iTh) &
+                        + ABC_LFE(iTh, 3, iE1, iE3)*I0w(iTh)
+            END DO
+            LFE_Pair(iCh) = MAX( 0.0_DP, R1a * LamScale )
+          END IF
+          IF( IsSmallXi .OR. fg2 /= 0.0_DP )THEN
+            R2a = 0.0_DP
+            DO iTh = 1, nTh
+              R2a = R2a + ABC_LFC(iTh, 1, iE1, iE3)*I2w2(iTh) &
+                        + ABC_LFC(iTh, 2, iE1, iE3)*I1w2(iTh) &
+                        + ABC_LFC(iTh, 3, iE1, iE3)*I0w2(iTh)
+            END DO
+            LFC_Pair(3 - iCh) = MAX( 0.0_DP, R2a * LamScale2 )
+          END IF
+        END DO
+      END IF
+    ELSE
+      IF( DirectEnabled(3) .AND. E_minus_Scat_Min(3, iE1, iE3) <= 0.5_DP * HUGE(1.0_DP) )THEN
+        LamScale = lam1(25 - iProcessMin + 1) * Scale0
+        Em       = E_minus_Scat_Min(3, iE1, iE3) * InvT
+        DO iCh = 1, 2
+          IF( iCh == 1 )THEN
+            eta1 =  MuE_T;  etap1 =  MuM_T + dE_T
+          ELSE
+            eta1 = -MuE_T;  etap1 = -MuM_T + dE_T
+          END IF
+          IF( MAX(eta1, etap1) - Em < Direct_UnderflowCut ) CYCLE
+          xi        = etap1 - eta1
+          IsSmallXi = ( ABS(xi) <= LeptonBalanceSeriesThreshold )
+          IF( IsSmallXi )THEN
+            fg = 0.0_DP
+          ELSE
+            fg = Eval_f_gamma( xi )
+            IF( fg == 0.0_DP ) CYCLE
+          END IF
+
+          R1a = 0.0_DP
+          IF( UseRowBuf )THEN
+            CALL Compute_Is_Integrals_Row &
+              ( nTh, E_minus_Scat(:, 3, iE1, iE3), wa_cos_theta, InvT, T, T2, T3, &
+                eta1, etap1, xi, IsSmallXi, fg, I0w(1:nTh), I1w(1:nTh), I2w(1:nTh) )
+            DO iTh = 1, nTh
+              R1a = R1a + ABC_LFE(iTh, 1, iE1, iE3)*I2w(iTh) &
+                        + ABC_LFE(iTh, 2, iE1, iE3)*I1w(iTh) &
+                        + ABC_LFE(iTh, 3, iE1, iE3)*I0w(iTh)
+            END DO
+          ELSE
+            DO iTh = 1, nTh
+              Ep = E_minus_Scat(iTh, 3, iE1, iE3)
+              IF( Ep < 0.0_DP ) CYCLE
+              CALL Compute_Is_Integrals_Pre( Ep * InvT, T, T2, T3, eta1, etap1, xi, IsSmallXi, fg, I0v, I1v, I2v )
+              wTh = wa_cos_theta(iTh)
+              R1a = R1a + wTh * ( A_Scat(iTh, 1, iE1, iE3)*I2v &
+                                + B_Scat(iTh, 1, iABC_el, iABC_mu, iE1, iE3)*I1v &
+                                + C_Scat(iTh, 1, iABC_el, iABC_mu, iE1, iE3)*I0v )
+            END DO
+          END IF
+          LFE_Pair(iCh) = MAX( 0.0_DP, R1a * LamScale )
+        END DO
+      END IF
+
+      IF( DirectEnabled(4) .AND. E_minus_Scat_Min(4, iE1, iE3) <= 0.5_DP * HUGE(1.0_DP) )THEN
+        LamScale = lam2(29 - iProcessMin + 1) * Scale0
+        Em       = E_minus_Scat_Min(4, iE1, iE3) * InvT
+        DO iCh = 1, 2
+          IF( iCh == 1 )THEN
+            eta1 = -MuM_T;  etap1 = -MuE_T + dE_T
+          ELSE
+            eta1 =  MuM_T;  etap1 =  MuE_T + dE_T
+          END IF
+          IF( MAX(eta1, etap1) - Em < Direct_UnderflowCut ) CYCLE
+          xi        = etap1 - eta1
+          IsSmallXi = ( ABS(xi) <= LeptonBalanceSeriesThreshold )
+          IF( IsSmallXi )THEN
+            fg = 0.0_DP
+          ELSE
+            fg = Eval_f_gamma( xi )
+            IF( fg == 0.0_DP ) CYCLE
+          END IF
+
+          R2a = 0.0_DP
+          IF( UseRowBuf )THEN
+            CALL Compute_Is_Integrals_Row &
+              ( nTh, E_minus_Scat(:, 4, iE1, iE3), wa_cos_theta, InvT, T, T2, T3, &
+                eta1, etap1, xi, IsSmallXi, fg, I0w(1:nTh), I1w(1:nTh), I2w(1:nTh) )
+            DO iTh = 1, nTh
+              R2a = R2a + A_Scat(iTh, 2, iE1, iE3)*I2w(iTh) &
+                        + B_Scat(iTh, 2, iABC_mu, iABC_el, iE1, iE3)*I1w(iTh) &
+                        + C_Scat(iTh, 2, iABC_mu, iABC_el, iE1, iE3)*I0w(iTh)
+            END DO
+          ELSE
+            DO iTh = 1, nTh
+              Ep = E_minus_Scat(iTh, 4, iE1, iE3)
+              IF( Ep < 0.0_DP ) CYCLE
+              CALL Compute_Is_Integrals_Pre( Ep * InvT, T, T2, T3, eta1, etap1, xi, IsSmallXi, fg, I0v, I1v, I2v )
+              wTh = wa_cos_theta(iTh)
+              R2a = R2a + wTh * ( A_Scat(iTh, 2, iE1, iE3)*I2v &
+                                + B_Scat(iTh, 2, iABC_mu, iABC_el, iE1, iE3)*I1v &
+                                + C_Scat(iTh, 2, iABC_mu, iABC_el, iE1, iE3)*I0v )
+            END DO
+          END IF
+          LFC_Pair(iCh) = MAX( 0.0_DP, R2a * LamScale )
+        END DO
+      END IF
+    END IF
+
+    ! 5. IMD (processes 33, 34), upper triangle iE1 >= iE3 only.
+    IF( DirectEnabled(5) .AND. iE1 >= iE3 )THEN
+      IF( IMD_ActiveCount(iE1, iE3) > 0 )THEN
+        LamScale = lam2(33 - iProcessMin + 1) * Scale0
+        SumE_T   = ( E1 + E3 ) * InvT
+        Em       = E_minus_IMD_Min(iE1, iE3) * InvT
+
+        DO iCh = 1, 2
+          IF( iCh == 1 )THEN
+            eta1 =  MuE_T;  etap1 =  MuM_T - SumE_T
+          ELSE
+            eta1 = -MuE_T;  etap1 = -MuM_T - SumE_T
+          END IF
+          IF( MAX(eta1, etap1) - Em < Direct_UnderflowCut ) CYCLE
+          xi        = etap1 - eta1
+          IsSmallXi = ( ABS(xi) <= LeptonBalanceSeriesThreshold )
+          IF( IsSmallXi )THEN
+            fg = 0.0_DP
+          ELSE
+            fg = Eval_f_gamma( xi )
+            IF( fg == 0.0_DP ) CYCLE
+          END IF
+
+          R1a = 0.0_DP
+          R2a = 0.0_DP
+          IF( UseRowBuf )THEN
+            CALL Compute_Is_Integrals_IMD_Row &
+              ( nTh, E_minus_IMD(:, iE1, iE3), E_plus_IMD(:, iE1, iE3), wa_cos_theta, &
+                InvT, T, T2, T3, eta1, etap1, xi, IsSmallXi, fg, I0w(1:nTh), I1w(1:nTh), I2w(1:nTh) )
+            IF( iE1 == iE3 )THEN
+              DO iTh = 1, nTh
+                R2a = R2a + A_IMD(iTh, 2, iE1, iE3)*I2w(iTh) &
+                          + B_IMD(iTh, 2, iE1, iE3)*I1w(iTh) &
+                          + C_IMD(iTh, 2, iE1, iE3)*I0w(iTh)
+              END DO
+              IMD_Pair(iCh) = MAX( 0.0_DP, R2a * LamScale )
+            ELSE
+              DO iTh = 1, nTh
+                R1a = R1a + A_IMD(iTh, 1, iE1, iE3)*I2w(iTh) &
+                          + B_IMD(iTh, 1, iE1, iE3)*I1w(iTh) &
+                          + C_IMD(iTh, 1, iE1, iE3)*I0w(iTh)
+                R2a = R2a + A_IMD(iTh, 2, iE1, iE3)*I2w(iTh) &
+                          + B_IMD(iTh, 2, iE1, iE3)*I1w(iTh) &
+                          + C_IMD(iTh, 2, iE1, iE3)*I0w(iTh)
+              END DO
+              IMD_Pair(iCh)      = MAX( 0.0_DP, R2a * LamScale )
+              IMD_TransPair(iCh) = MAX( 0.0_DP, R1a * LamScale )
+            END IF
+          ELSE
+            DO iTh = 1, nTh
+              Ep = E_minus_IMD(iTh, iE1, iE3)
+              IF( Ep < 0.0_DP ) CYCLE
+              CALL Compute_Is_Integrals_Pre( Ep * InvT, T, T2, T3, eta1, etap1, xi, IsSmallXi, fg, I0m, I1m, I2m )
+              CALL Compute_Is_Integrals_Pre( E_plus_IMD(iTh, iE1, iE3) * InvT, &
+                                             T, T2, T3, eta1, etap1, xi, IsSmallXi, fg, I0p, I1p, I2p )
+              wTh = wa_cos_theta(iTh)
+              I0v = ( I0m - I0p ) * wTh
+              I1v = ( I1m - I1p ) * wTh
+              I2v = ( I2m - I2p ) * wTh
+              IF( iE1 /= iE3 )THEN
+                R1a = R1a + A_IMD(iTh, 1, iE1, iE3)*I2v + B_IMD(iTh, 1, iE1, iE3)*I1v + C_IMD(iTh, 1, iE1, iE3)*I0v
+              END IF
+              R2a = R2a + A_IMD(iTh, 2, iE1, iE3)*I2v + B_IMD(iTh, 2, iE1, iE3)*I1v + C_IMD(iTh, 2, iE1, iE3)*I0v
+            END DO
+            IMD_Pair(iCh) = MAX( 0.0_DP, R2a * LamScale )
+            IF( iE1 /= iE3 ) IMD_TransPair(iCh) = MAX( 0.0_DP, R1a * LamScale )
+          END IF
+        END DO
+      END IF
+    END IF
+  END SUBROUTINE CalculateDirectLeptonPair_L0
 
 
 

@@ -627,25 +627,14 @@ SUBROUTINE Integrate_E3_Row_2D &
     !$ACC ROUTINE SEQ
 #endif
 
+  ! Local amplitude workspace arrays and scalars moved into shared Eval_Row_Ampsq_Fast
   INTEGER,  PARAMETER :: nRowMax = 64
   REAL(DP), PARAMETER :: FDCutHigh = 40.0_DP
-  REAL(DP), PARAMETER :: FDCutSafe = 300.0_DP
-  INTEGER  :: j
-  LOGICAL  :: UseFastRow, AllValidKin, ValidPS, UseSharedExp
-  REAL(DP) :: E3, E4, xf3, xf4, Occ34, xamp, C_fd, ExpNegC, x3, x4, u3
-  REAL(DP) :: E1, P1, P1sq, E4f_base, Mass3Sq, Mass3Qu, Mass4Sq, P1pP2, AbsP1mP2
-  REAL(DP) :: dU2, dmf, Qmass, A_row, cplG_row, cplKAP_row, cplGPP_row
-  REAL(DP) :: E3_v(nRowMax), E4f_v(nRowMax), Occ_v(nRowMax), Amp_v(nRowMax)
-  REAL(DP) :: P3sq_v(nRowMax), P4sq_v(nRowMax), P3_v(nRowMax), P4_v(nRowMax)
-  REAL(DP) :: Pmin3_v(nRowMax), Pmax3_v(nRowMax), InvP3_v(nRowMax)
-  REAL(DP) :: E_v(nRowMax), alp0_v(nRowMax), alp1_v(nRowMax)
-  REAL(DP) :: Pmax, Pmin, Pmax2, Pmin2, Pmax3, Pmin3, deltaP, pm2, pm3, pm4, pm5, pm6
-  REAL(DP) :: S2, S3, S4, S5, S6, S7, PaD1, PaD3, PaD5, PaD7, PaDm1, PbD1, PbD3, PbD5
-  REAL(DP) :: PcD1, PcD3, PcD5, PcD7, PcDm1, InvPP, InvPP3
-  REAL(DP) :: B, Ct, D, del0, del1, alp0, alp1, Ev, Ia, Ib, Ic, Id, Ie, Ig, Ih, Ij, Ik, Il
-  REAL(DP) :: cplE, cplH, JFF, cplJ, KFF, cplK, LFF, cplL, raw_ampsq
-  REAL(DP) :: tm3sq, ZAP, Moments(7), IlAP, IlPP, tIkAP, tIkPP, tIjAP, tIgPP
-  REAL(DP) :: IkAP, IkPP, IjAP, IgPP, cplLAP, cplJAP, cplLPP, cplKPP, ampsq_ps
+  INTEGER  :: j, k, nAct
+  LOGICAL  :: UseFastRow, AllValidKin, UseSharedExp
+  REAL(DP) :: E3, E4, xf3, xf4, Occ34, xamp, C_fd, ExpNegC, x3, x4, u3, x3_lo, x3_hi, x4_lo, x4_hi, OccConst
+  REAL(DP) :: E1, E4f_base, Mass3Sq, Mass4Sq, MinKin
+  REAL(DP) :: E3_v(nRowMax), E4f_v(nRowMax), W_v(nRowMax), P3sq_v(nRowMax), P4sq_v(nRowMax)
 
   RowSum = 0.0_DP
   Valid  = .TRUE.
@@ -666,15 +655,15 @@ SUBROUTINE Integrate_E3_Row_2D &
         xf3 = 1.0_DP
         xf4 = FD_InvT( -E4, -Mu4, InvT )
       ELSE IF( UseSharedExp .AND. ABS( x3 ) <= FDCutHigh .AND. ABS( x4 ) <= FDCutHigh )THEN
-        u3  = EXP( -x3 )
-        xf3 = 1.0_DP / ( 1.0_DP + u3 )
-        xf4 = 1.0_DP / ( 1.0_DP + ExpNegC / u3 )
+        u3    = EXP( -x3 )
+        Occ34 = u3 / ( ( 1.0_DP + u3 ) * ( u3 + ExpNegC ) )
       ELSE
         xf3 = FD_InvT( -E3, -Mu3, InvT )
         IF( xf3 == 0.0_DP ) CYCLE
-        xf4 = FD_InvT( -E4, -Mu4, InvT )
+        xf4   = FD_InvT( -E4, -Mu4, InvT )
+        Occ34 = xf3 * xf4
       END IF
-      Occ34 = xf3 * xf4
+      IF( x3 > FDCutHigh ) Occ34 = xf3 * xf4
       IF( Occ34 == 0.0_DP ) CYCLE
       CALL Calc_Ampsq_PreP2( Enu, E2, E2f, P2, P2sq, E3, Mass2, Mass3, Mass4, U2, U4, &
                              ReactionIndex, IncludeCorrections, Coeffs, xamp )
@@ -689,309 +678,593 @@ SUBROUTINE Integrate_E3_Row_2D &
 
   ! --- Fast vectorized E3-row path for reactions 1 & 2 with DoFF = .FALSE. ---
   E1       = Enu
+  E4f_base = E1 + E2 - U4
+  Mass3Sq  = Mass3 * Mass3
+  Mass4Sq  = Coeffs%Mass4Sq
+
+  ! Pass 1: row-level monotonic FD classification (E3 in [E3_min, E3_min+dE3])
+  ! unlocks branchless SIMD loops with 0 or 1 division per node.
+  x3_lo  = ( E3_min - Mu3 ) * InvT
+  x3_hi  = ( E3_min + dE3 - Mu3 ) * InvT
+  x4_lo  = ( E1 + E2 - ( E3_min + dE3 ) - Mu4 ) * InvT
+  x4_hi  = ( E1 + E2 - E3_min - Mu4 ) * InvT
+  MinKin = HUGE( 1.0_DP )
+
+  IF( x3_lo > FDCutHigh .AND. x4_lo > FDCutHigh )THEN
+    ! Entire row unblocked: Occ34 == 1.0_DP (zero EXP, zero divisions).
+    nAct = nE
+#if !defined(WEAKLIB_OMP_OL) && !defined(WEAKLIB_OACC)
+    !$OMP SIMD PRIVATE(E3, E4) REDUCTION(MIN:MinKin)
+#endif
+    DO j = 1, nE
+      E3        = xa(j) * dE3 + E3_min
+      E4        = E4f_base - E3
+      E3_v(j)   = E3
+      E4f_v(j)  = E4
+      W_v(j)    = wxa(j)
+      P3sq_v(j) = E3 * E3 - Mass3Sq
+      P4sq_v(j) = E4 * E4 - Mass4Sq
+      MinKin    = MIN( MinKin, E4 - Mass4, P3sq_v(j), P4sq_v(j) )
+    END DO
+    AllValidKin = ( MinKin >= 0.0_DP )
+  ELSE IF( x3_hi <= -FDCutHigh .AND. x4_hi <= -FDCutHigh )THEN
+    ! Entire row in Boltzmann tail for both particles: Occ34 = exp(C_fd) is constant across E3.
+    IF( C_fd < -745.0_DP ) RETURN
+    OccConst = EXP( C_fd )
+    IF( OccConst == 0.0_DP ) RETURN
+    nAct = nE
+#if !defined(WEAKLIB_OMP_OL) && !defined(WEAKLIB_OACC)
+    !$OMP SIMD PRIVATE(E3, E4) REDUCTION(MIN:MinKin)
+#endif
+    DO j = 1, nE
+      E3        = xa(j) * dE3 + E3_min
+      E4        = E4f_base - E3
+      E3_v(j)   = E3
+      E4f_v(j)  = E4
+      W_v(j)    = OccConst * wxa(j)
+      P3sq_v(j) = E3 * E3 - Mass3Sq
+      P4sq_v(j) = E4 * E4 - Mass4Sq
+      MinKin    = MIN( MinKin, E4 - Mass4, P3sq_v(j), P4sq_v(j) )
+    END DO
+    AllValidKin = ( MinKin >= 0.0_DP )
+  ELSE IF( UseSharedExp .AND. x3_lo >= -FDCutHigh .AND. x3_hi <= FDCutHigh &
+           .AND. x4_lo >= -FDCutHigh .AND. x4_hi <= FDCutHigh )THEN
+    ! Entire row in single-EXP shared window: 1 division per node instead of 3.
+    nAct = nE
+#if !defined(WEAKLIB_OMP_OL) && !defined(WEAKLIB_OACC)
+    !$OMP SIMD PRIVATE(E3, E4, x3, u3, Occ34) REDUCTION(MIN:MinKin)
+#endif
+    DO j = 1, nE
+      E3        = xa(j) * dE3 + E3_min
+      E4        = E4f_base - E3
+      x3        = ( E3 - Mu3 ) * InvT
+      u3        = EXP( -x3 )
+      Occ34     = u3 / ( ( 1.0_DP + u3 ) * ( u3 + ExpNegC ) )
+      E3_v(j)   = E3
+      E4f_v(j)  = E4
+      W_v(j)    = Occ34 * wxa(j)
+      P3sq_v(j) = E3 * E3 - Mass3Sq
+      P4sq_v(j) = E4 * E4 - Mass4Sq
+      MinKin    = MIN( MinKin, E4 - Mass4, P3sq_v(j), P4sq_v(j) )
+    END DO
+    AllValidKin = ( MinKin >= 0.0_DP )
+  ELSE
+    nAct        = 0
+    AllValidKin = .TRUE.
+    DO j = 1, nE
+      E3 = xa(j) * dE3 + E3_min
+      E4 = E1 + E2 - E3
+      x3 = ( E3 - Mu3 ) * InvT
+      x4 = ( E4 - Mu4 ) * InvT
+      IF( x3 > FDCutHigh )THEN
+        IF( x4 > FDCutHigh )THEN
+          Occ34 = 1.0_DP
+        ELSE
+          Occ34 = FD_InvT( -E4, -Mu4, InvT )
+        END IF
+      ELSE IF( UseSharedExp .AND. ABS( x3 ) <= FDCutHigh .AND. ABS( x4 ) <= FDCutHigh )THEN
+        u3    = EXP( -x3 )
+        Occ34 = u3 / ( ( 1.0_DP + u3 ) * ( u3 + ExpNegC ) )
+      ELSE
+        xf3 = FD_InvT( -E3, -Mu3, InvT )
+        IF( xf3 == 0.0_DP ) CYCLE
+        Occ34 = xf3 * FD_InvT( -E4, -Mu4, InvT )
+      END IF
+      IF( Occ34 == 0.0_DP ) CYCLE
+      nAct         = nAct + 1
+      E3_v(nAct)   = E3
+      E4f_v(nAct)  = E4f_base - E3
+      W_v(nAct)    = Occ34 * wxa(j)
+      P3sq_v(nAct) = E3 * E3 - Mass3Sq
+      P4sq_v(nAct) = E4f_v(nAct) * E4f_v(nAct) - Mass4Sq
+      IF( E4f_v(nAct) < Mass4 .OR. P3sq_v(nAct) < 0.0_DP .OR. P4sq_v(nAct) < 0.0_DP ) AllValidKin = .FALSE.
+    END DO
+  END IF
+  IF( nAct == 0 ) RETURN
+
+  CALL Eval_Row_Ampsq_Fast &
+    ( nAct, AllValidKin, .FALSE., Enu, E2, E2f, P2, P2sq, Mass2, Mass3, Mass4, U2, U4, &
+      ReactionIndex, IncludeCorrections, Coeffs, E3_v(1:nAct), E4f_v(1:nAct), &
+      P3sq_v(1:nAct), P4sq_v(1:nAct), W_v(1:nAct), RowSum, Valid )
+END SUBROUTINE Integrate_E3_Row_2D
+
+
+SUBROUTINE Eval_Row_Ampsq_Fast &
+  ( nAct, AllValidKinIn, Crossing, Enu, E2, E2f, P2, P2sq, Mass2, Mass3, Mass4, U2, U4, &
+    ReactionIndex, IncludeCorrections, Coeffs, E3_v, E4f_v, P3sq_v, P4sq_v, W_v, RowSum, Valid )
+  ! Shared SIMD LO+WM+PS amplitude evaluator for DoFF=.FALSE. rows in both
+  ! Integrate_E3_Row_2D (Reactions 1 & 2, Crossing=.FALSE.) and
+  ! Integrate_E3_Row_2D_D (Reaction 3, Crossing=.TRUE. with E3_v = -E3).
+  INTEGER,  INTENT(IN) :: nAct, ReactionIndex, IncludeCorrections(3)
+  LOGICAL,  INTENT(IN) :: AllValidKinIn, Crossing
+  REAL(DP), INTENT(IN) :: Enu, E2, E2f, P2, P2sq, Mass2, Mass3, Mass4, U2, U4
+  TYPE(AmpCoeffsType), INTENT(IN) :: Coeffs
+  REAL(DP), INTENT(IN) :: E3_v(nAct), E4f_v(nAct), P3sq_v(nAct), P4sq_v(nAct), W_v(nAct)
+  REAL(DP), INTENT(OUT) :: RowSum
+  LOGICAL,  INTENT(OUT) :: Valid
+#if defined(WEAKLIB_OMP_OL)
+    !$OMP DECLARE TARGET
+#elif defined(WEAKLIB_OACC)
+    !$ACC ROUTINE SEQ
+#endif
+
+  INTEGER, PARAMETER :: nRowMax = 64
+  INTEGER  :: k
+  LOGICAL  :: AllValidKin, ValidPS, DoWM, DoPS, AllFastPosZAP
+  REAL(DP) :: E1, P1, P1sq, E4f_base, Mass3Sq, Mass3Qu, P1pP2, AbsP1mP2, P1mP2sq, P1pP2sq
+  REAL(DP) :: dU2, dmf, Qmass, A_row, A_row2, cplG_row, cplKAP_row, cplGPP_row
+  REAL(DP) :: cplE0, cplE1, cplH0, cplH1, cplJ0, cplJ1, cplJ2, cplK0, cplK1, cplL0, cplL1, cplL2
+  REAL(DP) :: Amp_v(nRowMax), P3_v(nRowMax), P4_v(nRowMax)
+  REAL(DP) :: Pmax_v(nRowMax), Pmin_v(nRowMax), Pmax2_v(nRowMax), Pmin2_v(nRowMax)
+  REAL(DP) :: Pmin3_v(nRowMax), Pmax3_v(nRowMax), InvP3_v(nRowMax)
+  REAL(DP) :: E_v(nRowMax), alp0_v(nRowMax), alp1_v(nRowMax)
+  REAL(DP) :: ZAP_v(nRowMax), SqrtZAP_v(nRowMax), Atan_v(nRowMax)
+  REAL(DP) :: E3, xamp, Pmax, Pmin, Pmax2, Pmin2, Pmax3, Pmin3, deltaP, uSq, vSq, uvP, uQu, vQu
+  REAL(DP) :: S2, S3, S4, S5, S6, S7, PaD1, PaD3, PaD5, PaD7, PaDm1, PbD1, PbD3, PbD5
+  REAL(DP) :: PcD1, PcD3, PcD5, PcD7, PcDm1, InvPP, InvPP3, PP, PP3, InvAll, MinMargin, pm2
+  REAL(DP) :: B, Ct, D, del0, del1, alp0, alp1, Ev, Ia, Ib, Ic, Id, Ie, Ig, Ih, Ij, Ik, Il
+  REAL(DP) :: cplE, cplH, cplJ, cplK, cplL, raw_ampsq, amp_out
+  REAL(DP) :: tm3sq, ZAP, Moments(7), IlAP, IlPP, tIkAP, tIkPP, tIjAP, tIgPP
+  REAL(DP) :: IkAP, IkPP, IjAP, IgPP, cplLAP, cplJAP, cplLPP, cplKPP, ampsq_ps
+  REAL(DP) :: cplLAP0, cplLAP1, cplJAP0, cplJAP1, cplLPP0, cplLPP1, cplLPP2, cplKPP0, cplKPP1
+  REAL(DP) :: m1, m2, m4, m5, m6, m7, InvS3S4
+
+  RowSum      = 0.0_DP
+  Valid       = .TRUE.
+  AllValidKin = AllValidKinIn .AND. ( nAct <= nRowMax )
+
+  E1       = Enu
   P1       = E1
   P1sq     = E1 * E1
   E4f_base = E1 + E2 - U4
   Mass3Sq  = Mass3 * Mass3
   Mass3Qu  = Mass3Sq * Mass3Sq
-  Mass4Sq  = Coeffs%Mass4Sq
   P1pP2    = P1 + P2
   AbsP1mP2 = ABS( P1 - P2 )
   dU2      = Coeffs%dU2
   dmf      = Coeffs%dmf
   Qmass    = Coeffs%Qmass
 
-  ! Pass 1: single-EXP Fermi-Dirac weights and kinematic validity across j = 1..nE
-  AllValidKin = .TRUE.
-  DO j = 1, nE
-    E3       = xa(j) * dE3 + E3_min
-    E4       = E1 + E2 - E3
-    E3_v(j)  = E3
-    E4f_v(j) = E4f_base - E3
-    x3       = ( E3 - Mu3 ) * InvT
-    x4       = ( E4 - Mu4 ) * InvT
-    IF( x3 > FDCutHigh )THEN
-      xf3 = 1.0_DP
-      IF( x4 > FDCutHigh )THEN
-        xf4 = 1.0_DP
-      ELSE
-        xf4 = FD_InvT( -E4, -Mu4, InvT )
-      END IF
-    ELSE IF( UseSharedExp .AND. ABS( x3 ) <= FDCutHigh .AND. ABS( x4 ) <= FDCutHigh )THEN
-      u3  = EXP( -x3 )
-      xf3 = 1.0_DP / ( 1.0_DP + u3 )
-      xf4 = 1.0_DP / ( 1.0_DP + ExpNegC / u3 )
-    ELSE
-      xf3 = FD_InvT( -E3, -Mu3, InvT )
-      IF( xf3 == 0.0_DP )THEN
-        xf4 = 0.0_DP
-      ELSE
-        xf4 = FD_InvT( -E4, -Mu4, InvT )
-      END IF
-    END IF
-    Occ_v(j)  = xf3 * xf4
-    P3sq_v(j) = E3 * E3 - Mass3Sq
-    P4sq_v(j) = E4f_v(j) * E4f_v(j) - Mass4Sq
-    IF( E4f_v(j) < Mass4 .OR. P3sq_v(j) < 0.0_DP .OR. P4sq_v(j) < 0.0_DP ) AllValidKin = .FALSE.
-  END DO
-
   IF( AllValidKin )THEN
-    DO j = 1, nE
-      P3_v(j) = SQRT( P3sq_v(j) )
-      P4_v(j) = SQRT( P4sq_v(j) )
-      Pmax    = MIN( P1pP2, P3_v(j) + P4_v(j) )
-      Pmin    = MAX( AbsP1mP2, ABS( P3_v(j) - P4_v(j) ) )
-      Pmax2   = MIN( P1 + P4_v(j), P3_v(j) + P2 )
-      Pmin2   = MAX( ABS( P1 - P4_v(j) ), ABS( P3_v(j) - P2 ) )
-      Pmax3   = MIN( P1 + P3_v(j), P2 + P4_v(j) )
-      Pmin3   = MAX( ABS( P1 - P3_v(j) ), ABS( P2 - P4_v(j) ) )
-      Pmax3_v(j) = Pmax3
-      Pmin3_v(j) = Pmin3
-      IF( Pmax <= Pmin .OR. Pmin <= 0.0_DP &
-          .OR. Pmax2 <= Pmin2 .OR. Pmin2 <= 0.0_DP &
-          .OR. Pmax3 <= Pmin3 .OR. Pmin3 <= 0.0_DP ) AllValidKin = .FALSE.
+    MinMargin = HUGE( 1.0_DP )
+#if !defined(WEAKLIB_OMP_OL) && !defined(WEAKLIB_OACC)
+    !$OMP SIMD PRIVATE(Pmax, Pmin, Pmax2, Pmin2, Pmax3, Pmin3) REDUCTION(MIN:MinMargin)
+#endif
+    DO k = 1, nAct
+      P3_v(k)    = SQRT( P3sq_v(k) )
+      P4_v(k)    = SQRT( P4sq_v(k) )
+      Pmax       = MIN( P1pP2, P3_v(k) + P4_v(k) )
+      Pmin       = MAX( AbsP1mP2, ABS( P3_v(k) - P4_v(k) ) )
+      Pmax2      = MIN( P1 + P4_v(k), P3_v(k) + P2 )
+      Pmin2      = MAX( ABS( P1 - P4_v(k) ), ABS( P3_v(k) - P2 ) )
+      Pmax3      = MIN( P1 + P3_v(k), P2 + P4_v(k) )
+      Pmin3      = MAX( ABS( P1 - P3_v(k) ), ABS( P2 - P4_v(k) ) )
+      Pmax_v(k)  = Pmax
+      Pmin_v(k)  = Pmin
+      Pmax2_v(k) = Pmax2
+      Pmin2_v(k) = Pmin2
+      Pmax3_v(k) = Pmax3
+      Pmin3_v(k) = Pmin3
+      MinMargin  = MIN( MinMargin, Pmax - Pmin, Pmin, Pmax2 - Pmin2, Pmin2, Pmax3 - Pmin3, Pmin3 )
     END DO
+    IF( MinMargin <= 1.0e-70_DP ) AllValidKin = .FALSE.
   END IF
 
   IF( .NOT. AllValidKin )THEN
-    ! Rare boundary row with an inactive kinematic node: fall back per node
-    DO j = 1, nE
-      IF( Occ_v(j) == 0.0_DP ) CYCLE
-      CALL Calc_Ampsq_PreP2( Enu, E2, E2f, P2, P2sq, E3_v(j), Mass2, Mass3, Mass4, U2, U4, &
+    DO k = 1, nAct
+      CALL Calc_Ampsq_PreP2( Enu, E2, E2f, P2, P2sq, E3_v(k), Mass2, Mass3, Mass4, U2, U4, &
                              ReactionIndex, IncludeCorrections, Coeffs, xamp )
       IF( xamp < 0.0_DP )THEN
         Valid = .FALSE.
         RETURN
       END IF
-      RowSum = RowSum + ( Occ_v(j) * xamp * wxa(j) )
+      RowSum = RowSum + ( W_v(k) * xamp )
     END DO
     RETURN
   END IF
 
-  ! Hoist E2-row invariants independent of E3
-  A_row    = E1 * E2f + 0.5_DP * ( P1sq + P2sq )
-  cplG_row = Coeffs%GvfM2OverMN * ( 2.0_DP - Coeffs%DmfOverM2 ) &
-           + Coeffs%HalfF2OverMN2 * ( Coeffs%M2M4 - Qmass + 0.25_DP*Mass3Sq &
-                                      - dU2*(E1 + E2f) - 0.25_DP*Coeffs%dU2Sq )
+  A_row   = E1 * E2f + 0.5_DP * ( P1sq + P2sq )
+  A_row2  = A_row * A_row
+  P1mP2sq = P1sq - P2sq
+  P1pP2sq = P1sq + P2sq
+  DoWM    = ( IncludeCorrections(1) == 1 )
+  DoPS    = ( IncludeCorrections(2) == 1 )
 
-  ! Pass 2: pure branchless SIMD LO+WM squared amplitude over j = 1..nE
+  IF( DoWM )THEN
+    cplG_row = Coeffs%GvfM2OverMN * ( 2.0_DP - Coeffs%DmfOverM2 ) &
+             + Coeffs%HalfF2OverMN2 * ( Coeffs%M2M4 - Qmass + 0.25_DP*Mass3Sq &
+                                        - dU2*(E1 + E2f) - 0.25_DP*Coeffs%dU2Sq )
+    cplE0 = Coeffs%F2OverMN2 * ( -0.5_DP*Mass3Sq - dU2*E1 - 0.5_DP*Coeffs%dU2Sq )
+    cplE1 = Coeffs%F2OverMN2 * dU2
+    cplH0 = Coeffs%HalfF2OverMN2 * ( 2.0_DP*Qmass + Mass3Sq + dU2*(3.0_DP*E1 + 2.0_DP*E4f_base) )
+    cplH1 = Coeffs%HalfF2OverMN2 * ( -3.0_DP*dU2 )
+    cplJ0 = Coeffs%GvfDmfOverMN * 0.5_DP * ( Mass3Sq - dU2*E1 ) &
+          + Coeffs%HalfF2OverMN2 * dU2 * ( -Mass3Sq*(E1 + 0.5_DP*E2f + 0.5_DP*E4f_base) - 3.0_DP*Qmass*E1 &
+            + 0.5_DP*dU2*( -5.0_DP*E1*E4f_base + E2f*E1 - P1sq - 2.0_DP*Qmass ) &
+            + Coeffs%dU2Sq*( E1 - E4f_base ) + 0.5_DP*Coeffs%dU2Cu )
+    cplJ1 = Coeffs%GvfDmfOverMN * ( -0.5_DP*dU2 ) &
+          + Coeffs%HalfF2OverMN2 * dU2 * ( 0.5_DP*Mass3Sq + Qmass + 0.5_DP*dU2*(3.0_DP*E4f_base + 5.0_DP*E1 + E2f) )
+    cplJ2 = Coeffs%HalfF2OverMN2 * ( -Coeffs%dU2Sq )
+    cplK0 = Coeffs%GaMinusGvM2M4 &
+          + Coeffs%GvfM2OverMN * 0.5_DP * ( -3.0_DP*Mass3Sq - 4.0_DP*dU2*E1 - Coeffs%dU2Sq &
+            + Coeffs%DmfOverM2*( 2.0_DP*Qmass + Mass3Sq + dU2*(E4f_base + 2.0_DP*E1) ) ) &
+          + Coeffs%HalfF2OverMN2 * ( -(Mass2 + 3.0_DP*Mass4)*Mass2*0.25_DP*Mass3Sq + Coeffs%QmassSq &
+            + Qmass*0.25_DP*Mass3Sq - 0.125_DP*Mass3Qu &
+            + dU2*( 0.5_DP*Qmass*(3.0_DP*E1 - E2f + 3.0_DP*E4f_base) &
+                    + 0.25_DP*Mass3Sq*(2.0_DP*E2f + E1) - Coeffs%M2M4*E1 ) &
+            + Coeffs%dU2Sq*( 0.25_DP*(Coeffs%Mass2Sq - Coeffs%M2M4 - 3.0_DP*Qmass) &
+                    + E4f_base*0.5_DP*(2.0_DP*E1 - E2f + E4f_base) + 0.5_DP*E2f*E1 + 0.5_DP*P1sq ) &
+            + Coeffs%dU2Cu*0.25_DP*( -E1 + 2.0_DP*E2f - 2.0_DP*E4f_base ) + 0.125_DP*Coeffs%dU2Qu )
+    cplK1 = Coeffs%GvfM2OverMN * dU2 * ( 2.0_DP - Coeffs%DmfOverM2 ) &
+          + Coeffs%HalfF2OverMN2 * ( dU2*( -Qmass + 0.25_DP*Mass3Sq + Coeffs%M2M4 ) &
+            + Coeffs%dU2Sq*( -0.5_DP*(2.0_DP*E1 + E2f + E4f_base) ) + 0.25_DP*Coeffs%dU2Cu )
+    cplL0 = Coeffs%GvfM2OverMN * dU2 * E1 * ( Mass3Sq &
+            - 0.5_DP*Coeffs%DmfOverM2*(Qmass + 0.5_DP*Mass3Sq + dU2*E4f_base - 0.5_DP*Coeffs%dU2Sq) ) &
+          + Coeffs%HalfF2OverMN2 * ( 0.25_DP * dU2 * E1 ) * ( Mass3Sq*(Mass2 + Mass4)**2 - 4.0_DP*Coeffs%QmassSq &
+            + dU2*( -Mass3Sq*(E2f + E4f_base + E1) + 2.0_DP*Qmass*(E2f - 3.0_DP*E4f_base - E1) ) &
+            + 2.0_DP*Coeffs%dU2Sq*( E4f_base*(E2f - E4f_base - E1) + Qmass ) &
+            + Coeffs%dU2Cu*( -E2f + E4f_base + E1 ) )
+    cplL1 = Coeffs%GvfM2OverMN * ( dU2 * E1 ) * dU2 * ( -1.0_DP + 0.5_DP*Coeffs%DmfOverM2 ) &
+          + Coeffs%HalfF2OverMN2 * ( 0.25_DP * dU2 * E1 ) * ( &
+            dU2*( Mass3Sq - 2.0_DP*(Coeffs%Mass2Sq + Coeffs%M2M4) + 6.0_DP*Qmass ) &
+            + 2.0_DP*Coeffs%dU2Sq*( 2.0_DP*E4f_base + E1 ) - Coeffs%dU2Cu )
+    cplL2 = Coeffs%HalfF2OverMN2 * ( -0.5_DP * Coeffs%dU2Cu * E1 )
+
 #if !defined(WEAKLIB_OMP_OL) && !defined(WEAKLIB_OACC)
-  !$OMP SIMD PRIVATE( E3, Pmax, Pmin, Pmax2, Pmin2, Pmax3, Pmin3, deltaP, pm2, pm3, pm4, pm5, pm6, &
-  !$OMP               S2, S3, S4, S5, S6, S7, PaD1, PaD3, PaD5, PaD7, PaDm1, PbD1, PbD3, PbD5, &
-  !$OMP               PcD1, PcD3, PcD5, PcD7, PcDm1, InvPP, InvPP3, B, Ct, D, del0, del1, &
-  !$OMP               alp0, alp1, Ev, Ia, Ib, Ic, Id, Ie, Ig, Ih, Ij, Ik, Il, &
-  !$OMP               cplE, cplH, JFF, cplJ, KFF, cplK, LFF, cplL, raw_ampsq )
+    !$OMP SIMD PRIVATE( E3, Pmax, Pmin, Pmax2, Pmin2, Pmax3, Pmin3, deltaP, uSq, vSq, uvP, uQu, vQu, &
+    !$OMP               S3, S5, S7, PaD1, PaD3, PaD5, PaD7, PaDm1, PbD1, PbD3, PbD5, &
+    !$OMP               PcD1, PcD3, PcD5, PcD7, PcDm1, PP, PP3, InvAll, InvPP, InvPP3, B, Ct, D, &
+    !$OMP               del0, del1, alp0, alp1, Ev, Ia, Ib, Ic, Id, Ie, Ig, Ih, Ij, Ik, Il, &
+    !$OMP               cplE, cplH, cplJ, cplK, cplL, raw_ampsq )
 #endif
-  DO j = 1, nE
-    E3    = E3_v(j)
-    Pmax  = MIN( P1pP2, P3_v(j) + P4_v(j) )
-    Pmin  = MAX( AbsP1mP2, ABS( P3_v(j) - P4_v(j) ) )
-    Pmax2 = MIN( P1 + P4_v(j), P3_v(j) + P2 )
-    Pmin2 = MAX( ABS( P1 - P4_v(j) ), ABS( P3_v(j) - P2 ) )
-    Pmax3 = Pmax3_v(j)
-    Pmin3 = Pmin3_v(j)
+    DO k = 1, nAct
+      E3    = E3_v(k)
+      Pmax  = Pmax_v(k)
+      Pmin  = Pmin_v(k)
+      Pmax2 = Pmax2_v(k)
+      Pmin2 = Pmin2_v(k)
+      Pmax3 = Pmax3_v(k)
+      Pmin3 = Pmin3_v(k)
 
-    deltaP = Pmax - Pmin
-    pm2    = Pmin * Pmin
-    pm3    = pm2 * Pmin
-    pm4    = pm2 * pm2
-    pm5    = pm4 * Pmin
-    pm6    = pm4 * pm2
-    S2     = Pmax + Pmin
-    S3     = Pmax * S2 + pm2
-    S4     = Pmax * S3 + pm3
-    S5     = Pmax * S4 + pm4
-    S6     = Pmax * S5 + pm5
-    S7     = Pmax * S6 + pm6
-    PaD1   = deltaP
-    PaD3   = deltaP * S3
-    PaD5   = deltaP * S5
-    PaD7   = deltaP * S7
-    InvPP  = 1.0_DP / ( Pmax * Pmin )
-    PaDm1  = -deltaP * InvPP
+      PP     = Pmax  * Pmin
+      PP3    = Pmax3 * Pmin3
+      InvAll = 1.0_DP / ( PP * PP3 )
+      InvPP  = PP3 * InvAll
+      InvPP3 = PP  * InvAll
 
-    B  = E3 * E4f_v(j) + 0.5_DP * ( P3sq_v(j) + P4sq_v(j) )
-    Ia = PiSqOver15 * ( 3.0_DP*PaD5 - 10.0_DP*(A_row + B)*PaD3 + 60.0_DP*A_row*B*PaD1 )
+      deltaP = Pmax - Pmin
+      uSq    = Pmax * Pmax
+      vSq    = Pmin * Pmin
+      uQu    = uSq * uSq
+      vQu    = vSq * vSq
+      S3     = ( uSq + vSq ) + PP
+      S5     = ( uQu + vQu ) + PP * S3
+      S7     = ( uQu * uSq + vQu * vSq ) + PP * S5
+      PaD1   = deltaP
+      PaD3   = deltaP * S3
+      PaD5   = deltaP * S5
+      PaD7   = deltaP * S7
+      PaDm1  = -deltaP * InvPP
 
-    deltaP = Pmax2 - Pmin2
-    pm2    = Pmin2 * Pmin2
-    pm3    = pm2 * Pmin2
-    pm4    = pm2 * pm2
-    S2     = Pmax2 + Pmin2
-    S3     = Pmax2 * S2 + pm2
-    S4     = Pmax2 * S3 + pm3
-    S5     = Pmax2 * S4 + pm4
-    PbD1   = deltaP
-    PbD3   = deltaP * S3
-    PbD5   = deltaP * S5
+      B  = E3 * E4f_v(k) + 0.5_DP * ( P3sq_v(k) + P4sq_v(k) )
+      Ia = PiSqOver15 * ( 3.0_DP*PaD5 - 10.0_DP*(A_row + B)*PaD3 + 60.0_DP*A_row*B*PaD1 )
 
-    Ct = E1 * E4f_v(j) - 0.5_DP * ( P1sq + P4sq_v(j) )
-    D  = E2f * E3 - 0.5_DP * ( P2sq + P3sq_v(j) )
-    Ib = PiSqOver15 * ( 3.0_DP*PbD5 + 10.0_DP*(Ct + D)*PbD3 + 60.0_DP*Ct*D*PbD1 )
+      deltaP = Pmax2 - Pmin2
+      uSq    = Pmax2 * Pmax2
+      vSq    = Pmin2 * Pmin2
+      uvP    = Pmax2 * Pmin2
+      S3     = ( uSq + vSq ) + uvP
+      S5     = ( uSq * uSq + vSq * vSq ) + uvP * S3
+      PbD1   = deltaP
+      PbD3   = deltaP * S3
+      PbD5   = deltaP * S5
 
-    del0 = -0.25_DP * ( P1sq - P2sq ) * ( P3sq_v(j) - P4sq_v(j) )
-    del1 = E1 * E3 + 0.25_DP * ( -P1sq + P2sq - P3sq_v(j) + P4sq_v(j) )
-    Ic   = FourPiSq * ( -0.0625_DP * Inv7 * PaD7 &
-           + ( 0.25_DP * A_row + 0.25_DP * del1 ) * Inv5 * PaD5 &
-           + ( -0.25_DP * A_row * A_row - del1 * A_row + 0.25_DP * del0 ) * Inv3 * PaD3 &
-           + ( del1 * A_row * A_row - del0 * A_row ) * PaD1 &
-           - del0 * A_row * A_row * PaDm1 )
+      Ct = E1 * E4f_v(k) - 0.5_DP * ( P1sq + P4sq_v(k) )
+      D  = E2f * E3 - 0.5_DP * ( P2sq + P3sq_v(k) )
+      Ib = PiSqOver15 * ( 3.0_DP*PbD5 + 10.0_DP*(Ct + D)*PbD3 + 60.0_DP*Ct*D*PbD1 )
 
-    deltaP = Pmax3 - Pmin3
-    pm2    = Pmin3 * Pmin3
-    pm3    = pm2 * Pmin3
-    pm4    = pm2 * pm2
-    pm5    = pm4 * Pmin3
-    pm6    = pm4 * pm2
-    S2     = Pmax3 + Pmin3
-    S3     = Pmax3 * S2 + pm2
-    S4     = Pmax3 * S3 + pm3
-    S5     = Pmax3 * S4 + pm4
-    S6     = Pmax3 * S5 + pm5
-    S7     = Pmax3 * S6 + pm6
-    PcD1   = deltaP
-    PcD3   = deltaP * S3
-    PcD5   = deltaP * S5
-    PcD7   = deltaP * S7
-    InvPP3 = 1.0_DP / ( Pmax3 * Pmin3 )
-    PcDm1  = -deltaP * InvPP3
-    InvP3_v(j) = InvPP3
+      del0 = -0.25_DP * P1mP2sq * ( P3sq_v(k) - P4sq_v(k) )
+      del1 = E1 * E3 + 0.25_DP * ( -P1mP2sq - P3sq_v(k) + P4sq_v(k) )
+      Ic   = FourPiSq * ( -0.0625_DP * Inv7 * PaD7 &
+             + ( 0.25_DP * A_row + 0.25_DP * del1 ) * Inv5 * PaD5 &
+             + ( -0.25_DP * A_row2 - del1 * A_row + 0.25_DP * del0 ) * Inv3 * PaD3 &
+             + ( del1 * A_row2 - del0 * A_row ) * PaD1 &
+             - del0 * A_row2 * PaDm1 )
 
-    alp0 = 0.25_DP * ( P1sq - P3sq_v(j) ) * ( P2sq - P4sq_v(j) )
-    alp1 = E1 * E2f + 0.25_DP * ( P1sq + P2sq - P3sq_v(j) - P4sq_v(j) )
-    Ev   = E1 * E3 - 0.5_DP * ( P1sq + P3sq_v(j) )
-    alp0_v(j) = alp0
-    alp1_v(j) = alp1
-    E_v(j)    = Ev
+      deltaP = Pmax3 - Pmin3
+      uSq    = Pmax3 * Pmax3
+      vSq    = Pmin3 * Pmin3
+      uQu    = uSq * uSq
+      vQu    = vSq * vSq
+      S3     = ( uSq + vSq ) + PP3
+      S5     = ( uQu + vQu ) + PP3 * S3
+      S7     = ( uQu * uSq + vQu * vSq ) + PP3 * S5
+      PcD1   = deltaP
+      PcD3   = deltaP * S3
+      PcD5   = deltaP * S5
+      PcD7   = deltaP * S7
+      PcDm1  = -deltaP * InvPP3
 
-    Id = FourPiSq * ( 0.0625_DP * Inv7 * PcD7 &
-         + ( 0.25_DP * Ev + 0.25_DP * alp1 ) * Inv5 * PcD5 &
-         + ( 0.25_DP * Ev * Ev + alp1 * Ev + 0.25_DP * alp0 ) * Inv3 * PcD3 &
-         + ( alp1 * Ev * Ev + alp0 * Ev ) * PcD1 &
-         - alp0 * Ev * Ev * PcDm1 )
+      alp0 = 0.25_DP * ( P1sq - P3sq_v(k) ) * ( P2sq - P4sq_v(k) )
+      alp1 = E1 * E2f + 0.25_DP * ( P1pP2sq - P3sq_v(k) - P4sq_v(k) )
+      Ev   = E1 * E3 - 0.5_DP * ( P1sq + P3sq_v(k) )
+      IF( DoPS )THEN
+        InvP3_v(k) = InvPP3
+        alp0_v(k)  = alp0
+        alp1_v(k)  = alp1
+        E_v(k)     = Ev
+      END IF
 
-    Ie = PiSqOver15 * ( 3.0_DP*PaD5 - 20.0_DP*A_row*PaD3 + 60.0_DP*A_row*A_row*PaD1 )
-    Ig = PiSqOver15 * ( 3.0_DP*PcD5 + 20.0_DP*Ev*PcD3 + 60.0_DP*Ev*Ev*PcD1 )
-    Ih = FourPiSq * ( 0.125_DP * Inv5 * PcD5 + ( 0.25_DP*Ev + 0.5_DP*alp1 ) * Inv3 * PcD3 &
-         + ( alp1*Ev + 0.5_DP*alp0 ) * PcD1 - alp0*Ev*PcDm1 )
-    Ij = PiSqOver15 * ( -10.0_DP*PaD3 + 60.0_DP*A_row*PaD1 )
-    Ik = PiSqOver15 * (  10.0_DP*PcD3 + 60.0_DP*Ev*PcD1 )
-    Il = FourPiSq * PaD1
+      Id = FourPiSq * ( 0.0625_DP * Inv7 * PcD7 &
+           + ( 0.25_DP * Ev + 0.25_DP * alp1 ) * Inv5 * PcD5 &
+           + ( 0.25_DP * Ev * Ev + alp1 * Ev + 0.25_DP * alp0 ) * Inv3 * PcD3 &
+           + ( alp1 * Ev * Ev + alp0 * Ev ) * PcD1 &
+           - alp0 * Ev * Ev * PcDm1 )
 
-    cplE = Coeffs%F2OverMN2 * ( -0.5_DP*Mass3Sq + dU2*(E3 - E1) - 0.5_DP*Coeffs%dU2Sq )
-    cplH = Coeffs%HalfF2OverMN2 * ( 2.0_DP*Qmass + Mass3Sq + dU2*(3.0_DP*E1 - E3 + 2.0_DP*E4f_v(j)) )
-    JFF  = ( -Mass3Sq*(E1 + 0.5_DP*E2f + 0.5_DP*E4f_v(j)) + Qmass*(E3 - 3.0_DP*E1) &
-           + 0.5_DP*dU2*(E4f_v(j)*(3.0_DP*E3 - 5.0_DP*E1) + E2f*(E3 + E1) + E3*E3 - P1sq - 2.0_DP*Qmass) &
-           + Coeffs%dU2Sq*(E1 - E3 - E4f_v(j)) + 0.5_DP*Coeffs%dU2Cu ) * dU2
-    cplJ = Coeffs%GvfDmfOverMN * 0.5_DP * ( Mass3Sq - dU2*(E1 + E3) ) + Coeffs%HalfF2OverMN2 * JFF
-    KFF  = -(Mass2 + 3.0_DP*Mass4)*Mass2*0.25_DP*Mass3Sq + Coeffs%QmassSq + Qmass*0.25_DP*Mass3Sq - 0.125_DP*Mass3Qu &
-         + dU2*( 0.5_DP*Qmass*(3.0_DP*E1 - E2f + E3 + 3.0_DP*E4f_v(j)) &
-                 + 0.25_DP*Mass3Sq*(2.0_DP*E2f + E3 + E1) + Coeffs%M2M4*(E3 - E1) ) &
-         + Coeffs%dU2Sq*( 0.25_DP*(Coeffs%Mass2Sq - Coeffs%M2M4 - 3.0_DP*Qmass) &
-                 + E4f_v(j)*0.5_DP*(2.0_DP*E1 - E2f + E3 + E4f_v(j)) + E2f*(0.5_DP*E1 - E3) + 0.5_DP*P1sq ) &
-         + Coeffs%dU2Cu*0.25_DP*( -E1 + 2.0_DP*E2f - E3 - 2.0_DP*E4f_v(j) ) + 0.125_DP*Coeffs%dU2Qu
-    cplK = Coeffs%GaMinusGvM2M4 &
-         + Coeffs%GvfM2OverMN*0.5_DP*( -3.0_DP*Mass3Sq + 4.0_DP*dU2*(E3 - E1) - Coeffs%dU2Sq &
-                 + Coeffs%DmfOverM2*(2.0_DP*Qmass + Mass3Sq + dU2*(E4f_v(j) + 2.0_DP*E1 - E3)) ) &
-         + Coeffs%HalfF2OverMN2 * KFF
-    LFF  = ( Mass3Sq*(Mass2 + Mass4)**2 - 4.0_DP*Coeffs%QmassSq &
-           + dU2*( -Mass3Sq*(E2f + E4f_v(j) + E1) - 2.0_DP*E3*(Coeffs%Mass2Sq + Coeffs%M2M4) &
-                   + 2.0_DP*Qmass*(E2f - 3.0_DP*E4f_v(j) - E1) ) &
-           + 2.0_DP*Coeffs%dU2Sq*( E2f*E3 + E4f_v(j)*(E2f - E4f_v(j) - E1) + Qmass ) &
-           + Coeffs%dU2Cu*( -E2f + E4f_v(j) + E1 ) ) * ( 0.25_DP * dU2 * E1 )
-    cplL = Coeffs%GvfM2OverMN * dU2 * E1 * ( Mass3Sq - dU2*E3 &
-           - 0.5_DP*Coeffs%DmfOverM2*(Qmass + 0.5_DP*Mass3Sq + dU2*E4f_v(j) - 0.5_DP*Coeffs%dU2Sq) ) &
-         + Coeffs%HalfF2OverMN2 * LFF
+      Ie = PiSqOver15 * ( 3.0_DP*PaD5 - 20.0_DP*A_row*PaD3 + 60.0_DP*A_row2*PaD1 )
+      Ig = PiSqOver15 * ( 3.0_DP*PcD5 + 20.0_DP*Ev*PcD3 + 60.0_DP*Ev*Ev*PcD1 )
+      Ih = FourPiSq * ( 0.125_DP * Inv5 * PcD5 + ( 0.25_DP*Ev + 0.5_DP*alp1 ) * Inv3 * PcD3 &
+           + ( alp1*Ev + 0.5_DP*alp0 ) * PcD1 - alp0*Ev*PcDm1 )
+      Ij = PiSqOver15 * ( -10.0_DP*PaD3 + 60.0_DP*A_row*PaD1 )
+      Ik = PiSqOver15 * (  10.0_DP*PcD3 + 60.0_DP*Ev*PcD1 )
+      Il = FourPiSq * PaD1
 
-    raw_ampsq = Coeffs%cplA*Ia + Coeffs%cplB*Ib + Coeffs%cplC*Ic + Coeffs%cplD*Id + cplE*Ie + cplG_row*Ig &
-              + cplH*Ih + cplJ*Ij + cplK*Ik + cplL*Il
-    Amp_v(j)  = MAX( 0.0_DP, raw_ampsq )
-  END DO
+      cplE = cplE0 + cplE1 * E3
+      cplH = cplH0 + cplH1 * E3
+      cplJ = cplJ0 + E3 * ( cplJ1 + cplJ2 * E3 )
+      cplK = cplK0 + cplK1 * E3
+      cplL = cplL0 + E3 * ( cplL1 + cplL2 * E3 )
 
-  ! Pass 3: pseudoscalar correction (hoisted E2 invariants + inlined analytic ATAN/LOG)
-  IF( IncludeCorrections(2) == 1 )THEN
+      raw_ampsq = Coeffs%cplA*Ia + Coeffs%cplB*Ib + Coeffs%cplC*Ic + Coeffs%cplD*Id + cplE*Ie + cplG_row*Ig &
+                + cplH*Ih + cplJ*Ij + cplK*Ik + cplL*Il
+      Amp_v(k)  = MERGE( raw_ampsq, MAX( 0.0_DP, raw_ampsq ), Crossing )
+    END DO
+  ELSE
+#if !defined(WEAKLIB_OMP_OL) && !defined(WEAKLIB_OACC)
+    !$OMP SIMD PRIVATE( E3, Pmax, Pmin, Pmax2, Pmin2, Pmax3, Pmin3, deltaP, uSq, vSq, uvP, &
+    !$OMP               S3, S5, PaD1, PaD3, PaD5, PbD1, PbD3, PbD5, PcD1, PcD3, &
+    !$OMP               B, Ct, D, Ev, Ia, Ib, Ik, raw_ampsq )
+#endif
+    DO k = 1, nAct
+      E3    = E3_v(k)
+      Pmax  = Pmax_v(k)
+      Pmin  = Pmin_v(k)
+      Pmax2 = Pmax2_v(k)
+      Pmin2 = Pmin2_v(k)
+      Pmax3 = Pmax3_v(k)
+      Pmin3 = Pmin3_v(k)
+
+      deltaP = Pmax - Pmin
+      uSq    = Pmax * Pmax
+      vSq    = Pmin * Pmin
+      uvP    = Pmax * Pmin
+      S3     = ( uSq + vSq ) + uvP
+      S5     = ( uSq * uSq + vSq * vSq ) + uvP * S3
+      PaD1   = deltaP
+      PaD3   = deltaP * S3
+      PaD5   = deltaP * S5
+      B      = E3 * E4f_v(k) + 0.5_DP * ( P3sq_v(k) + P4sq_v(k) )
+      Ia     = PiSqOver15 * ( 3.0_DP*PaD5 - 10.0_DP*(A_row + B)*PaD3 + 60.0_DP*A_row*B*PaD1 )
+
+      deltaP = Pmax2 - Pmin2
+      uSq    = Pmax2 * Pmax2
+      vSq    = Pmin2 * Pmin2
+      uvP    = Pmax2 * Pmin2
+      S3     = ( uSq + vSq ) + uvP
+      S5     = ( uSq * uSq + vSq * vSq ) + uvP * S3
+      PbD1   = deltaP
+      PbD3   = deltaP * S3
+      PbD5   = deltaP * S5
+      Ct     = E1 * E4f_v(k) - 0.5_DP * ( P1sq + P4sq_v(k) )
+      D      = E2f * E3 - 0.5_DP * ( P2sq + P3sq_v(k) )
+      Ib     = PiSqOver15 * ( 3.0_DP*PbD5 + 10.0_DP*(Ct + D)*PbD3 + 60.0_DP*Ct*D*PbD1 )
+
+      deltaP = Pmax3 - Pmin3
+      S3     = Pmax3 * Pmax3 + Pmin3 * Pmin3 + Pmax3 * Pmin3
+      PcD1   = deltaP
+      PcD3   = deltaP * S3
+      Ev     = E1 * E3 - 0.5_DP * ( P1sq + P3sq_v(k) )
+      Ik     = PiSqOver15 * ( 10.0_DP*PcD3 + 60.0_DP*Ev*PcD1 )
+      IF( DoPS )THEN
+        InvP3_v(k) = 1.0_DP / ( Pmax3 * Pmin3 )
+        alp0_v(k)  = 0.25_DP * ( P1sq - P3sq_v(k) ) * ( P2sq - P4sq_v(k) )
+        alp1_v(k)  = E1 * E2f + 0.25_DP * ( P1pP2sq - P3sq_v(k) - P4sq_v(k) )
+        E_v(k)     = Ev
+      END IF
+
+      raw_ampsq = Coeffs%cplA*Ia + Coeffs%cplB*Ib + Coeffs%GaMinusGvM2M4*Ik
+      Amp_v(k)  = MERGE( raw_ampsq, MAX( 0.0_DP, raw_ampsq ), Crossing )
+    END DO
+  END IF
+
+  ! Pass 3: pseudoscalar correction (hoisted E3-polynomials + SIMD ZAP>0 fast path)
+  IF( DoPS )THEN
     cplKAP_row = Coeffs%TwoMNGaSq * ( Mass2*(Coeffs%dU2Sq - Mass3Sq) + dmf*dU2*(E2f + E1) )
     cplGPP_row = Coeffs%TwoMN2GaSq * ( Mass3Sq - Coeffs%dU2Sq )
-    DO j = 1, nE
-      IF( Occ_v(j) == 0.0_DP ) CYCLE
-      E3    = E3_v(j)
-      tm3sq = Mass3Sq + 2.0_DP*dU2*(E1 - E3) + Coeffs%dU2Sq
-      ZAP   = mpi*mpi - tm3sq + 2.0_DP*E1*E3 - P1sq - P3sq_v(j)
-      Pmin3 = Pmin3_v(j)
-      Pmax3 = Pmax3_v(j)
-      pm2   = Pmin3 * Pmin3
-      S2    = Pmax3 * Pmax3
-      S3    = pm2 + ZAP
-      S4    = S2  + ZAP
-      IF( S3 <= 0.0_DP .OR. S4 <= 0.0_DP )THEN
+    cplLAP0    = Coeffs%TwoMNGaSq * dU2 * E1 * ( 2.0_DP*Mass2*Mass3Sq - dmf*(Qmass + 0.5_DP*Mass3Sq) &
+                 - dU2*E4f_base*dmf + 0.5_DP*Coeffs%dU2Sq*dmf )
+    cplLAP1    = Coeffs%TwoMNGaSq * dU2 * E1 * ( -dU2 * ( 2.0_DP*Mass2 - dmf ) )
+    cplJAP0    = Coeffs%TwoMNGaSq * dmf * ( Mass3Sq - dU2*E1 )
+    cplJAP1    = Coeffs%TwoMNGaSq * dmf * ( -dU2 )
+    cplLPP0    = Coeffs%TwoMN2GaSq * dU2 * E1 * ( Mass3Qu - Mass3Sq*Coeffs%DmfSq &
+                 + 2.0_DP*dU2*Mass3Sq*E1 + Coeffs%dU2Sq*Mass3Sq )
+    cplLPP1    = Coeffs%TwoMN2GaSq * dU2 * E1 * ( dU2*(-3.0_DP*Mass3Sq + Coeffs%DmfSq) &
+                 - 2.0_DP*Coeffs%dU2Sq*E1 - Coeffs%dU2Cu )
+    cplLPP2    = Coeffs%TwoMN2GaSq * dU2 * E1 * ( 2.0_DP * Coeffs%dU2Sq )
+    cplKPP0    = Coeffs%TwoMN2GaSq * ( -0.5_DP*Mass3Qu + 0.5_DP*Coeffs%DmfSq*Mass3Sq &
+                 - 3.0_DP*dU2*Mass3Sq*E1 - 0.5_DP*Coeffs%dU2Sq*Coeffs%DmfSq &
+                 + Coeffs%dU2Cu*(E4f_base - E2f) - 0.5_DP*Coeffs%dU2Qu )
+    cplKPP1    = Coeffs%TwoMN2GaSq * ( dU2*Mass3Sq + 2.0_DP*Coeffs%dU2Sq*E1 - Coeffs%dU2Cu )
+
+    AllFastPosZAP = .TRUE.
+    DO k = 1, nAct
+      E3       = E3_v(k)
+      tm3sq    = Mass3Sq + 2.0_DP*dU2*(E1 - E3) + Coeffs%dU2Sq
+      ZAP      = mpi*mpi - tm3sq + 2.0_DP*E1*E3 - P1sq - P3sq_v(k)
+      ZAP_v(k) = ZAP
+      pm2      = Pmin3_v(k) * Pmin3_v(k)
+      S2       = Pmax3_v(k) * Pmax3_v(k)
+      IF( pm2 + ZAP <= 0.0_DP .OR. S2 + ZAP <= 0.0_DP )THEN
         Valid = .FALSE.
         RETURN
       END IF
-      IF( ABS(ZAP) > 0.125_DP * pm2 .AND. .NOT. ( ZAP > 0.0_DP .AND. S2 <= 0.125_DP * ZAP ) )THEN
-        ! Analytic fast path (93%+ of all nodes): avoids series checks & OPTIONAL overhead
-        deltaP = Pmax3 - Pmin3
-        S5     = deltaP * InvP3_v(j)
-        IF( ZAP > 0.0_DP )THEN
-          S6         = SQRT( ZAP )
-          InvPP      = 1.0_DP / S6
-          InvPP3     = InvPP * InvPP
-          Moments(1) = ATAN( ( S6 * deltaP ) / ( ZAP + Pmin3 * Pmax3 ) ) * InvPP
+      IF( .NOT. ( ZAP > 0.125_DP * pm2 .AND. S2 > 0.125_DP * ZAP ) ) AllFastPosZAP = .FALSE.
+    END DO
+
+    IF( AllFastPosZAP )THEN
+      DO k = 1, nAct
+        S6           = SQRT( ZAP_v(k) )
+        SqrtZAP_v(k) = S6
+        Atan_v(k)    = ATAN( ( S6 * ( Pmax3_v(k) - Pmin3_v(k) ) ) / ( ZAP_v(k) + Pmin3_v(k) * Pmax3_v(k) ) )
+      END DO
+#if !defined(WEAKLIB_OMP_OL) && !defined(WEAKLIB_OACC)
+      !$OMP SIMD PRIVATE( E3, ZAP, Pmin3, Pmax3, deltaP, S3, S4, S5, InvPP, InvPP3, InvS3S4, &
+      !$OMP               m1, m2, m4, m5, m6, m7, Ev, IlAP, IlPP, tIkAP, tIkPP, tIjAP, tIgPP, &
+      !$OMP               IkAP, IkPP, IjAP, IgPP, cplLAP, cplJAP, cplLPP, cplKPP, ampsq_ps, amp_out ) &
+      !$OMP      REDUCTION(+:RowSum)
+#endif
+      DO k = 1, nAct
+        E3      = E3_v(k)
+        ZAP     = ZAP_v(k)
+        Pmin3   = Pmin3_v(k)
+        Pmax3   = Pmax3_v(k)
+        deltaP  = Pmax3 - Pmin3
+        S3      = Pmin3 * Pmin3 + ZAP
+        S4      = Pmax3 * Pmax3 + ZAP
+        S5      = deltaP * InvP3_v(k)
+        InvPP   = 1.0_DP / SqrtZAP_v(k)
+        InvPP3  = InvPP * InvPP
+        InvS3S4 = 1.0_DP / ( S3 * S4 )
+        m1      = Atan_v(k) * InvPP
+        m2      = deltaP - ZAP * m1
+        m4      = ( S5 - m1 ) * InvPP3
+        m5      = 0.5_DP * ( m1 + deltaP * ( ZAP - Pmin3 * Pmax3 ) * InvS3S4 ) * InvPP3
+        m6      = m1 - ZAP * m5
+        m7      = m2 - ZAP * m6
+        Ev      = E_v(k)
+        IlAP    = FourPiSq * m1
+        IlPP    = FourPiSq * m5
+        tIkAP   = 2.0_DP * PiSq * m2
+        tIkPP   = 2.0_DP * PiSq * m6
+        tIjAP   = FourPiSq * alp0_v(k) * m4
+        tIgPP   = PiSq * m7
+        IkAP    = Ev * IlAP + tIkAP
+        IkPP    = Ev * IlPP + tIkPP
+        IjAP    = alp1_v(k) * IlAP + 0.5_DP * tIkAP + tIjAP
+        IgPP    = Ev * Ev * IlPP + 2.0_DP * Ev * tIkPP + tIgPP
+        cplLAP  = cplLAP0 + cplLAP1 * E3
+        cplJAP  = cplJAP0 + cplJAP1 * E3
+        cplLPP  = cplLPP0 + E3 * ( cplLPP1 + cplLPP2 * E3 )
+        cplKPP  = cplKPP0 + cplKPP1 * E3
+        ampsq_ps = cplLAP*IlAP + cplKAP_row*IkAP + cplJAP*IjAP &
+                 + cplLPP*IlPP + cplKPP*IkPP + cplGPP_row*IgPP
+        IF( Crossing )THEN
+          amp_out = MAX( 0.0_DP, -( Amp_v(k) + ampsq_ps ) )
         ELSE
-          S6         = SQRT( -ZAP )
-          InvPP      = 1.0_DP / S6
-          InvPP3     = -( InvPP * InvPP )
-          S7         = 2.0_DP * S6 * deltaP / ( ( Pmin3 - S6 ) * ( Pmax3 + S6 ) )
-          B          = 1.0_DP + S7
-          IF( B == 1.0_DP )THEN
-            Moments(1) = 0.5_DP * S7 * InvPP
+          amp_out = MERGE( Amp_v(k) + ampsq_ps, Amp_v(k), Amp_v(k) + ampsq_ps >= 0.0_DP )
+        END IF
+        RowSum = RowSum + W_v(k) * amp_out
+      END DO
+    ELSE
+      DO k = 1, nAct
+        E3    = E3_v(k)
+        ZAP   = ZAP_v(k)
+        Pmin3 = Pmin3_v(k)
+        Pmax3 = Pmax3_v(k)
+        pm2   = Pmin3 * Pmin3
+        S2    = Pmax3 * Pmax3
+        S3    = pm2 + ZAP
+        S4    = S2  + ZAP
+        IF( ABS(ZAP) > 0.125_DP * pm2 .AND. .NOT. ( ZAP > 0.0_DP .AND. S2 <= 0.125_DP * ZAP ) )THEN
+          deltaP = Pmax3 - Pmin3
+          S5     = deltaP * InvP3_v(k)
+          IF( ZAP > 0.0_DP )THEN
+            S6         = SQRT( ZAP )
+            InvPP      = 1.0_DP / S6
+            InvPP3     = InvPP * InvPP
+            Moments(1) = ATAN( ( S6 * deltaP ) / ( ZAP + Pmin3 * Pmax3 ) ) * InvPP
           ELSE
-            Moments(1) = 0.5_DP * LOG( B ) * ( S7 / ( B - 1.0_DP ) ) * InvPP
+            S6         = SQRT( -ZAP )
+            InvPP      = 1.0_DP / S6
+            InvPP3     = -( InvPP * InvPP )
+            S7         = 2.0_DP * S6 * deltaP / ( ( Pmin3 - S6 ) * ( Pmax3 + S6 ) )
+            B          = 1.0_DP + S7
+            IF( B == 1.0_DP )THEN
+              Moments(1) = 0.5_DP * S7 * InvPP
+            ELSE
+              Moments(1) = 0.5_DP * LOG( B ) * ( S7 / ( B - 1.0_DP ) ) * InvPP
+            END IF
+          END IF
+          Moments(2) = deltaP - ZAP * Moments(1)
+          Moments(4) = ( S5 - Moments(1) ) * InvPP3
+          Moments(5) = 0.5_DP * ( Moments(1) + deltaP * ( ZAP - Pmin3 * Pmax3 ) / ( S3 * S4 ) ) * InvPP3
+          Moments(6) = Moments(1) - ZAP * Moments(5)
+          Moments(7) = Moments(2) - ZAP * Moments(6)
+        ELSE
+          CALL Calc_PseudoscalarMoments( Pmin3, Pmax3, ZAP, Moments, ValidPS, &
+                                         InvAB_Option=InvP3_v(k), NeedMoment3_Option=.FALSE. )
+          IF( .NOT. ValidPS )THEN
+            Valid = .FALSE.
+            RETURN
           END IF
         END IF
-        Moments(2) = deltaP - ZAP * Moments(1)
-        Moments(4) = ( S5 - Moments(1) ) * InvPP3
-        Moments(5) = 0.5_DP * ( Moments(1) + deltaP * ( ZAP - Pmin3 * Pmax3 ) / ( S3 * S4 ) ) * InvPP3
-        Moments(6) = Moments(1) - ZAP * Moments(5)
-        Moments(7) = Moments(2) - ZAP * Moments(6)
-      ELSE
-        CALL Calc_PseudoscalarMoments( Pmin3, Pmax3, ZAP, Moments, ValidPS, &
-                                       InvAB_Option=InvP3_v(j), NeedMoment3_Option=.FALSE. )
-        IF( .NOT. ValidPS )THEN
-          Valid = .FALSE.
-          RETURN
+        Ev     = E_v(k)
+        IlAP   = FourPiSq * Moments(1)
+        IlPP   = FourPiSq * Moments(5)
+        tIkAP  = 2.0_DP * PiSq * Moments(2)
+        tIkPP  = 2.0_DP * PiSq * Moments(6)
+        tIjAP  = FourPiSq * alp0_v(k) * Moments(4)
+        tIgPP  = PiSq * Moments(7)
+        IkAP   = Ev * IlAP + tIkAP
+        IkPP   = Ev * IlPP + tIkPP
+        IjAP   = alp1_v(k) * IlAP + 0.5_DP * tIkAP + tIjAP
+        IgPP   = Ev * Ev * IlPP + 2.0_DP * Ev * tIkPP + tIgPP
+        cplLAP = cplLAP0 + cplLAP1 * E3
+        cplJAP = cplJAP0 + cplJAP1 * E3
+        cplLPP = cplLPP0 + E3 * ( cplLPP1 + cplLPP2 * E3 )
+        cplKPP = cplKPP0 + cplKPP1 * E3
+        ampsq_ps = cplLAP*IlAP + cplKAP_row*IkAP + cplJAP*IjAP &
+                 + cplLPP*IlPP + cplKPP*IkPP + cplGPP_row*IgPP
+        IF( Crossing )THEN
+          amp_out = MAX( 0.0_DP, -( Amp_v(k) + ampsq_ps ) )
+        ELSE
+          amp_out = MERGE( Amp_v(k) + ampsq_ps, Amp_v(k), Amp_v(k) + ampsq_ps >= 0.0_DP )
         END IF
-      END IF
-      Ev     = E_v(j)
-      IlAP   = FourPiSq * Moments(1)
-      IlPP   = FourPiSq * Moments(5)
-      tIkAP  = 2.0_DP * PiSq * Moments(2)
-      tIkPP  = 2.0_DP * PiSq * Moments(6)
-      tIjAP  = FourPiSq * alp0_v(j) * Moments(4)
-      tIgPP  = PiSq * Moments(7)
-      IkAP   = Ev * IlAP + tIkAP
-      IkPP   = Ev * IlPP + tIkPP
-      IjAP   = alp1_v(j) * IlAP + 0.5_DP * tIkAP + tIjAP
-      IgPP   = Ev * Ev * IlPP + 2.0_DP * Ev * tIkPP + tIgPP
-      cplLAP = Coeffs%TwoMNGaSq * dU2 * E1 * ( 2.0_DP*Mass2*Mass3Sq - dmf*(Qmass + 0.5_DP*Mass3Sq) &
-             - dU2*(2.0_DP*E3*Mass2 + E4f_v(j)*dmf) + 0.5_DP*Coeffs%dU2Sq*dmf )
-      cplJAP = Coeffs%TwoMNGaSq * dmf * ( Mass3Sq - dU2*(E1 + E3) )
-      cplLPP = Coeffs%TwoMN2GaSq * dU2 * E1 * ( Mass3Qu - Mass3Sq*Coeffs%DmfSq &
-             + dU2*( -Mass3Sq*(3.0_DP*E3 - 2.0_DP*E1) + Coeffs%DmfSq*E3 ) &
-             + Coeffs%dU2Sq*( Mass3Sq + 2.0_DP*E3*(E3 - E1) ) - Coeffs%dU2Cu*E3 )
-      cplKPP = Coeffs%TwoMN2GaSq * ( -0.5_DP*Mass3Qu + 0.5_DP*Coeffs%DmfSq*Mass3Sq &
-             + dU2*Mass3Sq*(E3 - 3.0_DP*E1) + Coeffs%dU2Sq*(2.0_DP*E1*E3 - 0.5_DP*Coeffs%DmfSq) &
-             + Coeffs%dU2Cu*(E4f_v(j) - E2f) - 0.5_DP*Coeffs%dU2Qu )
-      ampsq_ps = cplLAP*IlAP + cplKAP_row*IkAP + cplJAP*IjAP &
-               + cplLPP*IlPP + cplKPP*IkPP + cplGPP_row*IgPP
-      IF( Amp_v(j) + ampsq_ps >= 0.0_DP ) Amp_v(j) = Amp_v(j) + ampsq_ps
-      RowSum = RowSum + ( Occ_v(j) * Amp_v(j) * wxa(j) )
-    END DO
+        RowSum = RowSum + ( W_v(k) * amp_out )
+      END DO
+    END IF
   ELSE
-    DO j = 1, nE
-      RowSum = RowSum + ( Occ_v(j) * Amp_v(j) * wxa(j) )
-    END DO
+    IF( Crossing )THEN
+      DO k = 1, nAct
+        RowSum = RowSum + ( W_v(k) * MAX( 0.0_DP, -Amp_v(k) ) )
+      END DO
+    ELSE
+      DO k = 1, nAct
+        RowSum = RowSum + ( W_v(k) * Amp_v(k) )
+      END DO
+    END IF
   END IF
-END SUBROUTINE Integrate_E3_Row_2D
+END SUBROUTINE Eval_Row_Ampsq_Fast
 
 
 SUBROUTINE Integrate_E3_Row_2D_D &
@@ -999,6 +1272,7 @@ SUBROUTINE Integrate_E3_Row_2D_D &
     ReactionIndex, IncludeCorrections, Coeffs, nE, xa, wxa, RowSum, Valid )
   ! Evaluates the inner Gauss-Legendre quadrature over E3 for one E2 node in
   ! Integral_2D_D (reactions 3 and 4) inside wlSemiLeptonicPhysicsModule2D.
+  ! Reaction 3 with DoFF=.FALSE. routes through the shared SIMD Eval_Row_Ampsq_Fast.
   REAL(DP), INTENT(IN)  :: Enu, E2, E2f, P2, P2sq, E3_min, dE3
   REAL(DP), INTENT(IN)  :: Mass2, Mass3, Mass4, U2, U4, Mu3, Mu4, InvT
   INTEGER , INTENT(IN)  :: ReactionIndex, IncludeCorrections(3), nE
@@ -1012,19 +1286,71 @@ SUBROUTINE Integrate_E3_Row_2D_D &
     !$ACC ROUTINE SEQ
 #endif
 
-  INTEGER  :: j
-  REAL(DP) :: E3, E4, f3, f4, Occ34, xamp
+  INTEGER,  PARAMETER :: nRowMax = 64
+  REAL(DP), PARAMETER :: FDCutHigh = 40.0_DP
+  INTEGER  :: j, nAct
+  LOGICAL  :: UseSharedExp, UseFastRow, AllValidKin
+  REAL(DP) :: E3, E4, E4f, f3, f4, Occ34, xamp, C_fd, ExpNegC, x3, x4, u3
+  REAL(DP) :: E4f_base, Mass3Sq, Mass4Sq
+  REAL(DP) :: E3_v(nRowMax), E4f_v(nRowMax), W_v(nRowMax), P3sq_v(nRowMax), P4sq_v(nRowMax)
 
   RowSum = 0.0_DP
   Valid  = .TRUE.
   IF( ReactionIndex == 3 )THEN
+    ! x4 = (Enu + E2 + E3 - Mu4)*InvT = x3 + C_fd so f3 and f4 share one EXP when bounded.
+    C_fd         = ( ( E2 - Mu4 ) + ( Enu + Mu3 ) ) * InvT
+    UseSharedExp = ( ABS( C_fd ) <= 2.0_DP * FDCutHigh )
+    IF( UseSharedExp ) ExpNegC = EXP( -C_fd )
+    UseFastRow = ( nE <= nRowMax .AND. IncludeCorrections(3) == 0 .AND. E2f >= Mass2 .AND. P2sq >= 0.0_DP )
+    IF( UseFastRow )THEN
+      E4f_base    = Enu + E2 - U4
+      Mass3Sq     = Mass3 * Mass3
+      Mass4Sq     = Coeffs%Mass4Sq
+      nAct        = 0
+      AllValidKin = .TRUE.
+      DO j = 1, nE
+        E3 = xa(j) * dE3 + E3_min
+        E4 = Enu + E3 + E2
+        x3 = ( E3 - Mu3 ) * InvT
+        x4 = ( E4 - Mu4 ) * InvT
+        IF( UseSharedExp .AND. ABS( x3 ) <= FDCutHigh .AND. ABS( x4 ) <= FDCutHigh )THEN
+          u3    = EXP( x3 )
+          Occ34 = u3 / ( ( 1.0_DP + u3 ) * ( u3 + ExpNegC ) )
+        ELSE
+          f3 = FD_InvT( E3, Mu3, InvT )
+          IF( f3 == 0.0_DP ) CYCLE
+          Occ34 = f3 * FD_InvT( -E4, -Mu4, InvT )
+        END IF
+        IF( Occ34 == 0.0_DP ) CYCLE
+        nAct         = nAct + 1
+        E3_v(nAct)   = -E3
+        E4f          = E4f_base + E3
+        E4f_v(nAct)  = E4f
+        W_v(nAct)    = Occ34 * wxa(j)
+        P3sq_v(nAct) = E3 * E3 - Mass3Sq
+        P4sq_v(nAct) = E4f * E4f - Mass4Sq
+        IF( E4f < Mass4 .OR. P3sq_v(nAct) < 0.0_DP .OR. P4sq_v(nAct) < 0.0_DP ) AllValidKin = .FALSE.
+      END DO
+      IF( nAct == 0 ) RETURN
+      CALL Eval_Row_Ampsq_Fast &
+        ( nAct, AllValidKin, .TRUE., Enu, E2, E2f, P2, P2sq, Mass2, Mass3, Mass4, U2, U4, &
+          ReactionIndex, IncludeCorrections, Coeffs, E3_v(1:nAct), E4f_v(1:nAct), &
+          P3sq_v(1:nAct), P4sq_v(1:nAct), W_v(1:nAct), RowSum, Valid )
+      RETURN
+    END IF
     DO j = 1, nE
       E3 = xa(j) * dE3 + E3_min
-      f3 = FD_InvT( E3, Mu3, InvT )
-      IF( f3 == 0.0_DP ) CYCLE
-      E4    = Enu + E3 + E2
-      f4    = FD_InvT( -E4, -Mu4, InvT )
-      Occ34 = f3 * f4
+      E4 = Enu + E3 + E2
+      x3 = ( E3 - Mu3 ) * InvT
+      x4 = ( E4 - Mu4 ) * InvT
+      IF( UseSharedExp .AND. ABS( x3 ) <= FDCutHigh .AND. ABS( x4 ) <= FDCutHigh )THEN
+        u3    = EXP( x3 )
+        Occ34 = u3 / ( ( 1.0_DP + u3 ) * ( u3 + ExpNegC ) )
+      ELSE
+        f3 = FD_InvT( E3, Mu3, InvT )
+        IF( f3 == 0.0_DP ) CYCLE
+        Occ34 = f3 * FD_InvT( -E4, -Mu4, InvT )
+      END IF
       IF( Occ34 == 0.0_DP ) CYCLE
       CALL Calc_Ampsq_PreP2( Enu, E2, E2f, P2, P2sq, -E3, Mass2, Mass3, Mass4, U2, U4, &
                              ReactionIndex, IncludeCorrections, Coeffs, xamp )

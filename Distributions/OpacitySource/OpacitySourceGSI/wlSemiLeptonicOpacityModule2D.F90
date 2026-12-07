@@ -319,21 +319,26 @@ SUBROUTINE Integral_2D_Core &
 #endif
 
   REAL(DP) :: E2f, P2, P2sq, xq0_min, xq0_max, E3_min, E3_max, E2_min, E2_max, dE2, dE3
-  REAL(DP) :: InvEnuSq, wE2Scaled, InnerSum
+  REAL(DP) :: InvEnuSq, wE2Scaled, InnerSum, C_fd, x3_lo, x3_hi, x3_opt, OccRowMax, RowOccWeight, MaxRowOccWeight
   INTEGER  :: i
   REAL(DP) :: E2, xf2
   REAL(DP) :: p2min, p2max
   LOGICAL  :: RowValid
+  ! Relative occupancy underflow cut for positive-term E2 quadrature rows:
+  ! 1e-26 * (max amplitude ratio <= 1e8) = 1e-18 << eps_mach.
+  REAL(DP), PARAMETER :: RowRelUnderflowCut = 1.0e-26_DP
 
   res = 0.0_DP
   CALL Range_pn( Enu, T, Mass2, Mass3, Mass4, U2, U4, Mu2, p2min, p2max )
   IF( p2min > p2max ) RETURN
   E2_min = SQRT( p2min * p2min + Coeffs%Mass2Sq ) + U2
+  IF( ( E2_min - Mu2 ) * InvT > 745.0_DP ) RETURN
   E2_max = SQRT( p2max * p2max + Coeffs%Mass2Sq ) + U2
   dE2    = E2_max - E2_min
   IF( dE2 <= 0.0_DP ) RETURN
 
-  InvEnuSq = 1.0_DP / ( Enu * Enu )
+  InvEnuSq        = 1.0_DP / ( Enu * Enu )
+  MaxRowOccWeight = 0.0_DP
 
   ! Loop over incoming particle (i.e. particle 2)
   DO i = 1, nE
@@ -348,6 +353,17 @@ SUBROUTINE Integral_2D_Core &
     E3_max = Enu - xq0_min
     dE3    = E3_max - E3_min
     IF( dE3 <= 0.0_DP ) CYCLE   ! empty kinematic window at this E2
+    ! Exact analytical maximum of (1-f3)*(1-f4) over E3 in [E3_min, E3_max]:
+    ! since x3 + x4 = C_fd is constant, (1+e^-x3)*(1+e^(x3-C_fd)) is strictly convex
+    ! with unique minimum at x3_opt = clamp(0.5*C_fd, x3_lo, x3_hi).
+    C_fd   = ( ( E2 - Mu4 ) + ( Enu - Mu3 ) ) * InvT
+    x3_lo  = ( E3_min - Mu3 ) * InvT
+    x3_hi  = ( E3_max - Mu3 ) * InvT
+    x3_opt = MIN( x3_hi, MAX( x3_lo, 0.5_DP * C_fd ) )
+    OccRowMax = FD_InvT( -x3_opt, 0.0_DP, 1.0_DP ) * FD_InvT( -( C_fd - x3_opt ), 0.0_DP, 1.0_DP )
+    IF( OccRowMax == 0.0_DP ) CYCLE
+    RowOccWeight = xf2 * wxa(i) * dE3 * OccRowMax
+    IF( RowOccWeight < RowRelUnderflowCut * MaxRowOccWeight ) CYCLE
     wE2Scaled = xf2 * ( wxa(i) * dE2 ) * dE3 * InvEnuSq
     CALL Integrate_E3_Row_2D &
       ( Enu, E2, E2f, P2, P2sq, E3_min, dE3, Mass2, Mass3, Mass4, U2, U4, Mu3, Mu4, InvT, &
@@ -356,6 +372,7 @@ SUBROUTINE Integral_2D_Core &
       res = -1.0_DP
       RETURN
     END IF
+    IF( InnerSum > 0.0_DP .AND. RowOccWeight > MaxRowOccWeight ) MaxRowOccWeight = RowOccWeight
     res = res + wE2Scaled * InnerSum
   END DO
 
@@ -406,10 +423,14 @@ SUBROUTINE Integral_2D_D_Core &
 
   REAL(DP) :: E2f, P2, P2sq, xq0_min, xq0_max, E3_min, E3_max, E2_min, E2_max, dE2, dE3
   REAL(DP) :: InvEnuSq, wE2Scaled, InnerSum, Occ2
+  REAL(DP) :: C_fd, x3_lo, x3_hi, x3_opt, OccRowMax, RowOccWeight, MaxRowOccWeight
   INTEGER  :: i
   REAL(DP) :: E2
   REAL(DP) :: p2min, p2max, p4max
   LOGICAL  :: RowValid
+  ! Relative occupancy underflow cut for positive-term Reaction 3 E2 quadrature rows:
+  ! 1e-26 * (max amplitude ratio <= 1e8) = 1e-18 << eps_mach.
+  REAL(DP), PARAMETER :: RowRelUnderflowCut = 1.0e-26_DP
 
   res = 0.0_DP
   ! For Reaction 3 (inverse decay), E3 >= Mass3 always; if FD(Mass3, Mu3, T) underflows to 0
@@ -418,11 +439,13 @@ SUBROUTINE Integral_2D_D_Core &
   CALL Range_pn_D( Enu, T, Mass2, Mass3, Mass4, U2, U4, Mu2, Mu4, ReactionIndex, p2min, p2max, p4max )
   IF( p2min > p2max ) RETURN
   E2_min = SQRT( p2min * p2min + Coeffs%Mass2Sq ) + U2
+  IF( ReactionIndex == 3 .AND. ( E2_min - Mu2 ) * InvT > 745.0_DP ) RETURN
   E2_max = SQRT( p2max * p2max + Coeffs%Mass2Sq ) + U2
   dE2    = E2_max - E2_min
   IF( dE2 <= 0.0_DP ) RETURN
 
-  InvEnuSq = 1.0_DP / ( Enu * Enu )
+  InvEnuSq        = 1.0_DP / ( Enu * Enu )
+  MaxRowOccWeight = 0.0_DP
 
   ! Loop over incoming particle (i.e. particle 2)
   DO i = 1, nE
@@ -441,7 +464,20 @@ SUBROUTINE Integral_2D_D_Core &
     E3_max = xq0_max - Enu
     dE3    = E3_max - E3_min
     IF( dE3 <= 0.0_DP ) CYCLE   ! empty kinematic window at this E2
-    IF( ReactionIndex == 3 .AND. ( E3_min - Mu3 ) * InvT > 745.0_DP ) CYCLE
+    IF( ReactionIndex == 3 )THEN
+      IF( ( E3_min - Mu3 ) * InvT > 745.0_DP ) CYCLE
+      ! Exact analytical maximum of f3*(1-f4) over E3 in [E3_min, E3_max]:
+      ! with x4 = x3 + C_fd, (1+e^x3)*(1+e^(-x3-C_fd)) is strictly convex with
+      ! unique minimum at x3_opt = clamp(-0.5*C_fd, x3_lo, x3_hi).
+      C_fd   = ( ( E2 - Mu4 ) + ( Enu + Mu3 ) ) * InvT
+      x3_lo  = ( E3_min - Mu3 ) * InvT
+      x3_hi  = ( E3_max - Mu3 ) * InvT
+      x3_opt = MIN( x3_hi, MAX( x3_lo, -0.5_DP * C_fd ) )
+      OccRowMax = FD_InvT( x3_opt, 0.0_DP, 1.0_DP ) * FD_InvT( -( x3_opt + C_fd ), 0.0_DP, 1.0_DP )
+      IF( OccRowMax == 0.0_DP ) CYCLE
+      RowOccWeight = Occ2 * wxa(i) * dE3 * OccRowMax
+      IF( RowOccWeight < RowRelUnderflowCut * MaxRowOccWeight ) CYCLE
+    END IF
     wE2Scaled = Occ2 * ( wxa(i) * dE2 ) * dE3 * InvEnuSq
     CALL Integrate_E3_Row_2D_D &
       ( Enu, E2, E2f, P2, P2sq, E3_min, dE3, Mass2, Mass3, Mass4, U2, U4, Mu3, Mu4, InvT, &
@@ -449,6 +485,9 @@ SUBROUTINE Integral_2D_D_Core &
     IF( .NOT. RowValid )THEN
       res = -1.0_DP
       RETURN
+    END IF
+    IF( ReactionIndex == 3 .AND. InnerSum > 0.0_DP .AND. RowOccWeight > MaxRowOccWeight )THEN
+      MaxRowOccWeight = RowOccWeight
     END IF
     res = res + wE2Scaled * InnerSum
   END DO
