@@ -1660,16 +1660,20 @@ CONTAINS
     LOGICAL,  INTENT(IN)  :: IsSmallXi
     REAL(DP), INTENT(OUT) :: I0w(nTh), I1w(nTh), I2w(nTh)
 
-    INTEGER, PARAMETER :: nRowMax = 64
+    INTEGER  :: iTh
+    REAL(DP) :: Em, y, MaxEta, I0v, I1v, I2v, wTh
+#if WEAKLIB_FD_INTEGRALS_METHOD == 3 && !defined(WEAKLIB_OMP_OL) && !defined(WEAKLIB_OACC)
+    INTEGER,  PARAMETER :: nRowMax = 64
     REAL(DP), PARAMETER :: RelUnderflowGap = 60.0_DP ! exp(-60) ~ 8.8e-27 << eps_mach even after 1e6 kernel ratio
-    INTEGER  :: iTh, nAct, k, idx
+    INTEGER  :: nAct, k, idx
     INTEGER  :: ActIdx(nRowMax)
-    REAL(DP) :: Em, y, MaxEta, I0v, I1v, I2v, wTh, yMin, zCut, z1Min, ex, Tfg, Tfg1, Tfg2, dF0i, dF1i, dF2i
+    REAL(DP) :: yMin, zCut, z1Min, ex, Tfg, Tfg1, Tfg2, dF0i, dF1i, dF2i
     REAL(DP) :: y_v(nRowMax), w_v(nRowMax), z1_v(nRowMax), z2_v(nRowMax), dF0_v(nRowMax), dF1_v(nRowMax), dF2_v(nRowMax)
+#endif
 
     MaxEta = MAX( eta, eta_prime )
 
-#if WEAKLIB_FD_INTEGRALS_METHOD == 3
+#if WEAKLIB_FD_INTEGRALS_METHOD == 3 && !defined(WEAKLIB_OMP_OL) && !defined(WEAKLIB_OACC)
     IF( nTh <= nRowMax .AND. .NOT. IsSmallXi )THEN
       IF( fg == 0.0_DP )THEN
         DO iTh = 1, nTh
@@ -2483,6 +2487,11 @@ CONTAINS
   SUBROUTINE Compute_LFE_LFC_Pair_Contract &
     ( nPack, nStride, Em1_pack, Em2_pack, ABC_LFE_W, ABC_LFC_W, y1Min, &
       InvT, T, T2, T3, eta1, etap1, eta2, etap2, xi, IsSmallXi, fg1, fg2, ExNegAbsXi, R1a, R2a )
+#if defined(WEAKLIB_OMP_OL)
+    !$OMP DECLARE TARGET
+#elif defined(WEAKLIB_OACC)
+    !$ACC ROUTINE SEQ
+#endif
     ! Non-Boltzmann fused LFE/LFC angular contraction over pre-packed active nodes
     ! 1:nPack with quadrature weights baked into ABC_LFE_W/ABC_LFC_W.
     ! Reuses caller-computed y1Min and ExNegAbsXi = exp(-|xi|) and eliminates
@@ -2494,14 +2503,18 @@ CONTAINS
     LOGICAL,  INTENT(IN)  :: IsSmallXi
     REAL(DP), INTENT(OUT) :: R1a, R2a
 
+    INTEGER  :: k
+    REAL(DP) :: y1, y2, z1, z2, ex1, ex2, MaxEta, I0v, I1v, I2v, dF0, dF1, dF2
+    REAL(DP) :: Tfg1, Tfg2
+#if WEAKLIB_FD_INTEGRALS_METHOD == 3 && !defined(WEAKLIB_OMP_OL) && !defined(WEAKLIB_OACC)
     INTEGER,  PARAMETER :: nRowMax = 64
     REAL(DP), PARAMETER :: RelUnderflowGap = 60.0_DP
-    INTEGER  :: k, nAct, idx
+    INTEGER  :: nAct, idx
     INTEGER  :: ActIdx(nRowMax)
-    REAL(DP) :: y1, y2, z1, z2, ex1, ex2, MaxEta, zCut, I0v, I1v, I2v, dF0, dF1, dF2
+    REAL(DP) :: zCut, s0, s1, s2, a0, a1, a2
     REAL(DP) :: y1_v(nRowMax), y2_v(nRowMax), z1_v(nRowMax), z2_v(nRowMax)
     REAL(DP) :: dF0_v(nRowMax), dF1_v(nRowMax), dF2_v(nRowMax)
-    REAL(DP) :: s0, s1, s2, a0, a1, a2, Tfg1, Tfg2
+#endif
 #if WEAKLIB_FD_INTEGRALS_METHOD != 3
     REAL(DP) :: F0_1, F1_1, F2_1, F0_2, F1_2, F2_2
 #endif
@@ -2510,7 +2523,7 @@ CONTAINS
     R2a    = 0.0_DP
     MaxEta = MAX( eta1, etap1 )
 
-#if WEAKLIB_FD_INTEGRALS_METHOD == 3
+#if WEAKLIB_FD_INTEGRALS_METHOD == 3 && !defined(WEAKLIB_OMP_OL) && !defined(WEAKLIB_OACC)
     IF( nPack <= nRowMax .AND. .NOT. IsSmallXi )THEN
       zCut = MAX( -745.0_DP, MIN( 0.0_DP, MaxEta - y1Min ) - RelUnderflowGap )
       nAct = 0
@@ -2701,6 +2714,11 @@ CONTAINS
   SUBROUTINE Compute_IMD_Row_Contract &
     ( nPack, nStride, Em_pack, Ep_pack, ABC_IMD_W, NeedTrans, ymMin, &
       InvT, T, T2, T3, eta, eta_prime, xi, IsSmallXi, fg, ExNegAbsXi, R1a, R2a )
+#if defined(WEAKLIB_OMP_OL)
+    !$OMP DECLARE TARGET
+#elif defined(WEAKLIB_OACC)
+    !$ACC ROUTINE SEQ
+#endif
     ! Non-Boltzmann fused IMD angular contraction over pre-packed active nodes
     ! 1:nPack with quadrature weights baked into ABC_IMD_W(1:nPack, 1:3, 1:2).
     ! Reuses caller-computed ymMin and ExNegAbsXi = exp(-|xi|) and eliminates
@@ -2711,21 +2729,25 @@ CONTAINS
     REAL(DP), INTENT(IN)  :: ymMin, InvT, T, T2, T3, eta, eta_prime, xi, fg, ExNegAbsXi
     REAL(DP), INTENT(OUT) :: R1a, R2a
 
+    INTEGER  :: k
+    REAL(DP) :: ym, yp, MaxEta
+    REAL(DP) :: I0m, I1m, I2m, I0p, I1p, I2p, I0v, I1v, I2v
+#if WEAKLIB_FD_INTEGRALS_METHOD == 3 && !defined(WEAKLIB_OMP_OL) && !defined(WEAKLIB_OACC)
     INTEGER,  PARAMETER :: nRowMax = 64
     REAL(DP), PARAMETER :: RelUnderflowGap = 60.0_DP
-    INTEGER  :: k, nAct, nActP, idx
+    INTEGER  :: nAct, nActP, idx
     INTEGER  :: ActIdx(nRowMax), ActPIdx(nRowMax)
-    REAL(DP) :: ym, yp, MaxEta, zCut, ypMin, ex, Tfg, Tfg1, Tfg2, dF0i, dF1i, dF2i
-    REAL(DP) :: I0m, I1m, I2m, I0p, I1p, I2p, I0v, I1v, I2v
+    REAL(DP) :: zCut, ypMin, ex, Tfg, Tfg1, Tfg2, dF0i, dF1i, dF2i
     REAL(DP) :: ym_v(nRowMax), yp_v(nRowMax), z1_v(nRowMax), z2_v(nRowMax)
     REAL(DP) :: dF0_v(nRowMax), dF1_v(nRowMax), dF2_v(nRowMax)
     REAL(DP) :: I0m_v(nRowMax), I1m_v(nRowMax), I2m_v(nRowMax)
+#endif
 
     R1a    = 0.0_DP
     R2a    = 0.0_DP
     MaxEta = MAX( eta, eta_prime )
 
-#if WEAKLIB_FD_INTEGRALS_METHOD == 3
+#if WEAKLIB_FD_INTEGRALS_METHOD == 3 && !defined(WEAKLIB_OMP_OL) && !defined(WEAKLIB_OACC)
     IF( nPack <= nRowMax .AND. .NOT. IsSmallXi )THEN
       IF( fg == 0.0_DP ) RETURN
 

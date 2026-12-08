@@ -134,6 +134,7 @@ MODULE wlGeneralLeptonScatteringModuleThornadoInterface
   PUBLIC :: CalculateGeneralLeptonKernels_L0
   PUBLIC :: CalculateGeneralLeptonKernelRow_L0
   PUBLIC :: CalculateGeneralLeptonKernelPair_L0
+  PUBLIC :: CalculateReverseFlavorKernelPair_L0
   PUBLIC :: CalculateAllRoutIntegrated
 
 CONTAINS
@@ -1304,16 +1305,19 @@ CONTAINS
     LOGICAL,  INTENT(OUT) :: LFC_IsTransposed
     REAL(DP), INTENT(OUT) :: IMD_Pair(2), IMD_TransPair(2)
 
-    INTEGER,  PARAMETER :: nThetaBufMax = 64
     REAL(DP), PARAMETER :: ConjBathUnderflowGap = 65.0_DP ! exp(-65) ~ 5.9e-29 << eps_mach
     REAL(DP) :: InvT, T2, T3, MuE_T, MuM_T, Scale0, dE_T, SumE_T
-    REAL(DP) :: eta1, etap1, eta2, etap2, xi, fg, fg2, wTh, Em, Ep, zMaxA, zMaxB
-    REAL(DP) :: I0v, I1v, I2v, I0m, I1m, I2m, I0p, I1p, I2p
-    REAL(DP) :: I0w(nThetaBufMax), I1w(nThetaBufMax), I2w(nThetaBufMax)
+    REAL(DP) :: eta1, etap1, eta2, etap2, xi, fg, wTh, Em, Ep, zMaxA, zMaxB
+    REAL(DP) :: I0v, I1v, I2v
     REAL(DP) :: R1a, R2a, R3a, R1b, R2b, R3b, R1tmp, R2tmp, R3tmp
     REAL(DP) :: etaBath, etapBath, Val1, Val2, LamScale, LamScale2
     INTEGER  :: nTh, iTh, iS, iProcess, idx1, idx2, iPart, iMP, iIdx, iCh, iBath
-    LOGICAL  :: IsSmallXi, ActiveA, ActiveB, UseRowBuf
+    LOGICAL  :: IsSmallXi, ActiveA, ActiveB
+#if !defined(WEAKLIB_OMP_OL) && !defined(WEAKLIB_OACC)
+    INTEGER, PARAMETER :: nThetaBufMax = 64
+    REAL(DP) :: I0w(nThetaBufMax), I1w(nThetaBufMax), I2w(nThetaBufMax)
+    LOGICAL  :: UseRowBuf
+#endif
 
     ScatPair         = 0.0_DP
     LFE_Pair         = 0.0_DP
@@ -1324,7 +1328,9 @@ CONTAINS
     IF( .NOT. ANY(DirectEnabled) ) RETURN
 
     nTh       = nThetaScattering
+#if !defined(WEAKLIB_OMP_OL) && !defined(WEAKLIB_OACC)
     UseRowBuf = ( nTh <= nThetaBufMax )
+#endif
     InvT      = 1.0_DP / T
     T2        = T * T
     T3        = T2 * T
@@ -1385,6 +1391,7 @@ CONTAINS
           R1tmp = 0.0_DP
           R2tmp = 0.0_DP
           R3tmp = 0.0_DP
+#if !defined(WEAKLIB_OMP_OL) && !defined(WEAKLIB_OACC)
           IF( UseRowBuf )THEN
             CALL Compute_Is_Integrals_Row &
               ( nTh, E_minus_Scat(:, iMP, iE1, iE3), wa_cos_theta, InvT, T, T2, T3, &
@@ -1399,6 +1406,7 @@ CONTAINS
               R3tmp = R3tmp + C_Scat(iTh, 3, iIdx, iIdx, iE1, iE3)*I0w(iTh)
             END DO
           ELSE
+#endif
             DO iTh = 1, nTh
               Em = E_minus_Scat(iTh, iMP, iE1, iE3)
               IF( Em < 0.0_DP ) CYCLE
@@ -1415,7 +1423,9 @@ CONTAINS
                             + C_Scat(iTh, 2, iIdx, iIdx, iE1, iE3)*I0v
               R3tmp = R3tmp + C_Scat(iTh, 3, iIdx, iIdx, iE1, iE3)*I0v
             END DO
+#if !defined(WEAKLIB_OMP_OL) && !defined(WEAKLIB_OACC)
           END IF
+#endif
           IF( iBath == 1 )THEN
             R1a = R1tmp
             R2a = R2tmp
@@ -1439,7 +1449,7 @@ CONTAINS
     END IF
 
     ! 3 & 4. LFE (25, 27) and LFC (29, 31).
-    IF( DirectEnabled(3) .AND. DirectEnabled(4) .AND. UseRowBuf )THEN
+    IF( DirectEnabled(3) .AND. DirectEnabled(4) )THEN
       LFC_IsTransposed = .TRUE.
       IF( LFE_ActiveCount(iE1, iE3) > 0 )THEN
         LamScale  = lam1(25 - iProcessMin + 1) * Scale0
@@ -1470,6 +1480,7 @@ CONTAINS
           END IF
 
           R1a = 0.0_DP
+#if !defined(WEAKLIB_OMP_OL) && !defined(WEAKLIB_OACC)
           IF( UseRowBuf )THEN
             CALL Compute_Is_Integrals_Row &
               ( nTh, E_minus_Scat(:, 3, iE1, iE3), wa_cos_theta, InvT, T, T2, T3, &
@@ -1480,6 +1491,7 @@ CONTAINS
                         + ABC_LFE(iTh, 3, iE1, iE3)*I0w(iTh)
             END DO
           ELSE
+#endif
             DO iTh = 1, nTh
               Ep = E_minus_Scat(iTh, 3, iE1, iE3)
               IF( Ep < 0.0_DP ) CYCLE
@@ -1489,7 +1501,9 @@ CONTAINS
                                 + B_Scat(iTh, 1, iABC_el, iABC_mu, iE1, iE3)*I1v &
                                 + C_Scat(iTh, 1, iABC_el, iABC_mu, iE1, iE3)*I0v )
             END DO
+#if !defined(WEAKLIB_OMP_OL) && !defined(WEAKLIB_OACC)
           END IF
+#endif
           LFE_Pair(iCh) = MAX( 0.0_DP, R1a * LamScale )
         END DO
       END IF
@@ -1514,6 +1528,7 @@ CONTAINS
           END IF
 
           R2a = 0.0_DP
+#if !defined(WEAKLIB_OMP_OL) && !defined(WEAKLIB_OACC)
           IF( UseRowBuf )THEN
             CALL Compute_Is_Integrals_Row &
               ( nTh, E_minus_Scat(:, 4, iE1, iE3), wa_cos_theta, InvT, T, T2, T3, &
@@ -1524,6 +1539,7 @@ CONTAINS
                         + C_Scat(iTh, 2, iABC_mu, iABC_el, iE1, iE3)*I0w(iTh)
             END DO
           ELSE
+#endif
             DO iTh = 1, nTh
               Ep = E_minus_Scat(iTh, 4, iE1, iE3)
               IF( Ep < 0.0_DP ) CYCLE
@@ -1533,7 +1549,9 @@ CONTAINS
                                 + B_Scat(iTh, 2, iABC_mu, iABC_el, iE1, iE3)*I1v &
                                 + C_Scat(iTh, 2, iABC_mu, iABC_el, iE1, iE3)*I0v )
             END DO
+#if !defined(WEAKLIB_OMP_OL) && !defined(WEAKLIB_OACC)
           END IF
+#endif
           LFC_Pair(iCh) = MAX( 0.0_DP, R2a * LamScale )
         END DO
       END IF
@@ -1545,50 +1563,92 @@ CONTAINS
         LamScale = lam2(33 - iProcessMin + 1) * Scale0
         SumE_T   = ( E1 + E3 ) * InvT
         Em       = E_minus_IMD_Min(iE1, iE3) * InvT
-        IF( UseRowBuf )THEN
-          CALL EvalDirectIMD_FusedPair &
-            ( iE1, iE3, nTh, (iE1 /= iE3), Em, InvT, T, T2, T3, MuE_T, MuM_T, SumE_T, LamScale, &
-              IMD_Pair(1), IMD_Pair(2), IMD_TransPair(1), IMD_TransPair(2) )
-        ELSE
-          DO iCh = 1, 2
-            IF( iCh == 1 )THEN
-              eta1 =  MuE_T;  etap1 =  MuM_T - SumE_T
-            ELSE
-              eta1 = -MuE_T;  etap1 = -MuM_T - SumE_T
-            END IF
-            IF( MAX(eta1, etap1) - Em < Direct_UnderflowCut ) CYCLE
-            xi        = etap1 - eta1
-            IsSmallXi = ( ABS(xi) <= LeptonBalanceSeriesThreshold )
-            IF( IsSmallXi )THEN
-              fg = 0.0_DP
-            ELSE
-              fg = Eval_f_gamma( xi )
-              IF( fg == 0.0_DP ) CYCLE
-            END IF
-            R1a = 0.0_DP
-            R2a = 0.0_DP
-            DO iTh = 1, nTh
-              Ep = E_minus_IMD(iTh, iE1, iE3)
-              IF( Ep < 0.0_DP ) CYCLE
-              CALL Compute_Is_Integrals_Pre( Ep * InvT, T, T2, T3, eta1, etap1, xi, IsSmallXi, fg, I0m, I1m, I2m )
-              CALL Compute_Is_Integrals_Pre( E_plus_IMD(iTh, iE1, iE3) * InvT, &
-                                             T, T2, T3, eta1, etap1, xi, IsSmallXi, fg, I0p, I1p, I2p )
-              wTh = wa_cos_theta(iTh)
-              I0v = ( I0m - I0p ) * wTh
-              I1v = ( I1m - I1p ) * wTh
-              I2v = ( I2m - I2p ) * wTh
-              IF( iE1 /= iE3 )THEN
-                R1a = R1a + A_IMD(iTh, 1, iE1, iE3)*I2v + B_IMD(iTh, 1, iE1, iE3)*I1v + C_IMD(iTh, 1, iE1, iE3)*I0v
-              END IF
-              R2a = R2a + A_IMD(iTh, 2, iE1, iE3)*I2v + B_IMD(iTh, 2, iE1, iE3)*I1v + C_IMD(iTh, 2, iE1, iE3)*I0v
-            END DO
-            IMD_Pair(iCh) = MAX( 0.0_DP, R2a * LamScale )
-            IF( iE1 /= iE3 ) IMD_TransPair(iCh) = MAX( 0.0_DP, R1a * LamScale )
-          END DO
-        END IF
+        CALL EvalDirectIMD_FusedPair &
+          ( iE1, iE3, nTh, (iE1 /= iE3), Em, InvT, T, T2, T3, MuE_T, MuM_T, SumE_T, LamScale, &
+            IMD_Pair(1), IMD_Pair(2), IMD_TransPair(1), IMD_TransPair(2) )
       END IF
     END IF
   END SUBROUTINE CalculateGeneralLeptonKernelPair_L0
+
+
+  SUBROUTINE CalculateReverseFlavorKernelPair_L0 &
+    ( iE1, iE3, E1, E3, T, Mu_e, Mu_mu, iFlavor, iChiral, NativeKernelScale, KernelValue )
+#if defined(WEAKLIB_OMP_OL)
+    !$OMP DECLARE TARGET
+#elif defined(WEAKLIB_OACC)
+    !$ACC ROUTINE SEQ
+#endif
+    ! Direct zeroth-moment evaluation of a single reverse LFE (iFlavor=1:
+    ! processes 26/28) or reverse LFC (iFlavor=2: processes 30/32) pair kernel
+    ! for boundary rows where Dnu_0(iE1) == 0. Bit-identical to CalculateAllPhout
+    ! with nL=1 without pulling the 34-process legacy dispatcher onto GPU.
+    INTEGER,  INTENT(IN)  :: iE1, iE3, iFlavor, iChiral
+    REAL(DP), INTENT(IN)  :: E1, E3, T, Mu_e, Mu_mu, NativeKernelScale
+    REAL(DP), INTENT(OUT) :: KernelValue
+
+    INTEGER  :: nTh, iTh, iMP, iComp, Index2, Index4, iProcIdx
+    REAL(DP) :: InvT, T2, T3, xMu2, xMu4, eta, eta_prime, xi, fg, LamScale
+    REAL(DP) :: Em, wTh, I0v, I1v, I2v, sR
+    LOGICAL  :: IsSmallXi
+
+    KernelValue = 0.0_DP
+    nTh         = nThetaScattering
+    InvT        = 1.0_DP / T
+    T2          = T * T
+    T3          = T2 * T
+
+    IF( iFlavor == 1 )THEN
+      ! Reverse LFE: process 26 (iChiral=1: mu- -> e-) or 28 (iChiral=2: mu+ -> e+)
+      iMP      = 4
+      iComp    = 1
+      Index2   = iABC_mu
+      Index4   = iABC_el
+      iProcIdx = MERGE( 28, 26, iChiral == 2 ) - iProcessMin + 1
+      xMu2     = MERGE( -Mu_mu, Mu_mu, iChiral == 2 )
+      xMu4     = MERGE( -Mu_e,  Mu_e,  iChiral == 2 )
+      LamScale = lam1(iProcIdx) * ( 0.5_DP * conv_fac * NativeKernelScale )
+    ELSE
+      ! Reverse LFC: process 30 (iChiral=1: e+ -> mu+) or 32 (iChiral=2: e- -> mu-)
+      iMP      = 3
+      iComp    = 2
+      Index2   = iABC_el
+      Index4   = iABC_mu
+      iProcIdx = MERGE( 32, 30, iChiral == 2 ) - iProcessMin + 1
+      xMu2     = MERGE( Mu_e,  -Mu_e,  iChiral == 2 )
+      xMu4     = MERGE( Mu_mu, -Mu_mu, iChiral == 2 )
+      LamScale = lam2(iProcIdx) * ( 0.5_DP * conv_fac * NativeKernelScale )
+    END IF
+
+    IF( E_minus_Scat_Min(iMP, iE1, iE3) > 0.5_DP * HUGE(1.0_DP) ) RETURN
+    eta       = xMu2 * InvT
+    eta_prime = ( E3 - E1 + xMu4 ) * InvT
+    IF( MAX( eta, eta_prime ) - E_minus_Scat_Min(iMP, iE1, iE3) * InvT < Direct_UnderflowCut ) RETURN
+
+    xi        = eta_prime - eta
+    IsSmallXi = ( ABS(xi) <= LeptonBalanceSeriesThreshold )
+    IF( IsSmallXi )THEN
+      fg = 0.0_DP
+    ELSE
+      fg = Eval_f_gamma( xi )
+      IF( fg == 0.0_DP ) RETURN
+    END IF
+
+    sR = 0.0_DP
+    DO iTh = 1, nTh
+      Em = E_minus_Scat(iTh, iMP, iE1, iE3)
+      IF( Em < 0.0_DP ) CYCLE
+      CALL Compute_Is_Integrals_Pre( Em * InvT, T, T2, T3, eta, eta_prime, xi, IsSmallXi, fg, I0v, I1v, I2v )
+      wTh = wa_cos_theta(iTh)
+      I0v = I0v * wTh
+      I1v = I1v * wTh
+      I2v = I2v * wTh
+      sR  = sR + A_Scat(iTh, iComp, iE1, iE3) * I2v &
+               + B_Scat(iTh, iComp, Index2, Index4, iE1, iE3) * I1v &
+               + C_Scat(iTh, iComp, Index2, Index4, iE1, iE3) * I0v
+    END DO
+
+    KernelValue = MAX( 0.0_DP, sR * LamScale )
+  END SUBROUTINE CalculateReverseFlavorKernelPair_L0
 
 
   PURE SUBROUTINE EvalFGammaPairFromExp( xi, ExNegAbsXi, fg1, fg2 )
