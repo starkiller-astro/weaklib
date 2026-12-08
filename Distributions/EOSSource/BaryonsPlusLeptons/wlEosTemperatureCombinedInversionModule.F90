@@ -29,7 +29,7 @@ MODULE wlEosTemperatureCombinedInversionModule
   INTEGER, PARAMETER :: iPlaneS = 3
 
   ! Stages of the single-call-site bracket/bisection/scan state machine in
-  ! InvertTemperatureCombined_Core.
+  ! InvertTemperatureCombined.
   INTEGER, PARAMETER :: StageGuessLow    = 1
   INTEGER, PARAMETER :: StageGuessHigh   = 2
   INTEGER, PARAMETER :: StageBracketLow  = 3
@@ -60,7 +60,7 @@ CONTAINS
   ! EvaluatePhotonLeptonEOSPlane call site. Preserves exact evaluation order
   ! for E (iVar=iPlaneE, log baryon table), P (iVar=iPlaneP, linear baryon
   ! table), and S (iVar=iPlaneS, log baryon table), with or without T_Guess.
-  SUBROUTINE InvertTemperatureCombined_Core &
+  SUBROUTINE InvertTemperatureCombined &
     ( D, X, Ye, Ym, Ds, Ts, Yps, Xs, OS, T, UseGuess, T_Guess, iVar, &
       Error, HelmTableElectrons, HelmTableMuons, PlaneCache_Option )
 #if defined(WEAKLIB_OMP_OL)
@@ -319,7 +319,7 @@ CONTAINS
                ( D, Ye, Ym, Ds, Ts, Yps, iD, i_a, i_b, iYp, Plane_a, Plane_b, PlaneCache_Option )
     END IF
 
-  END SUBROUTINE InvertTemperatureCombined_Core
+  END SUBROUTINE InvertTemperatureCombined
 
 
   SUBROUTINE InvertTemperatureWith_DEYpYl_Guess &
@@ -341,7 +341,7 @@ CONTAINS
     TYPE(HelmTableType), INTENT(in) :: HelmTableMuons
     TYPE(CombinedEOSPlaneCacheType), INTENT(out), OPTIONAL :: PlaneCache_Option
 
-    CALL InvertTemperatureCombined_Core &
+    CALL InvertTemperatureCombined &
            ( D, X, Ye, Ym, Ds, Ts, Yps, Xs, OS, T, .TRUE., T_Guess, iPlaneE, &
              Error, HelmTableElectrons, HelmTableMuons, PlaneCache_Option )
   END SUBROUTINE InvertTemperatureWith_DEYpYl_Guess
@@ -365,7 +365,7 @@ CONTAINS
     TYPE(HelmTableType), INTENT(in) :: HelmTableMuons
     TYPE(CombinedEOSPlaneCacheType), INTENT(out), OPTIONAL :: PlaneCache_Option
 
-    CALL InvertTemperatureCombined_Core &
+    CALL InvertTemperatureCombined &
            ( D, X, Ye, Ym, Ds, Ts, Yps, Xs, OS, T, .FALSE., 0.0_dp, iPlaneE, &
              Error, HelmTableElectrons, HelmTableMuons, PlaneCache_Option )
   END SUBROUTINE InvertTemperatureWith_DEYpYl_NoGuess
@@ -390,7 +390,7 @@ CONTAINS
     TYPE(HelmTableType), INTENT(in) :: HelmTableMuons
     TYPE(CombinedEOSPlaneCacheType), INTENT(out), OPTIONAL :: PlaneCache_Option
 
-    CALL InvertTemperatureCombined_Core &
+    CALL InvertTemperatureCombined &
            ( D, X, Ye, Ym, Ds, Ts, Yps, Xs, OS, T, .TRUE., T_Guess, iPlaneP, &
              Error, HelmTableElectrons, HelmTableMuons, PlaneCache_Option )
   END SUBROUTINE InvertTemperatureWith_DPYpYl_Guess
@@ -414,7 +414,7 @@ CONTAINS
     TYPE(HelmTableType), INTENT(in) :: HelmTableMuons
     TYPE(CombinedEOSPlaneCacheType), INTENT(out), OPTIONAL :: PlaneCache_Option
 
-    CALL InvertTemperatureCombined_Core &
+    CALL InvertTemperatureCombined &
            ( D, X, Ye, Ym, Ds, Ts, Yps, Xs, OS, T, .FALSE., 0.0_dp, iPlaneP, &
              Error, HelmTableElectrons, HelmTableMuons, PlaneCache_Option )
   END SUBROUTINE InvertTemperatureWith_DPYpYl_NoGuess
@@ -439,7 +439,7 @@ CONTAINS
     TYPE(HelmTableType), INTENT(in) :: HelmTableMuons
     TYPE(CombinedEOSPlaneCacheType), INTENT(out), OPTIONAL :: PlaneCache_Option
 
-    CALL InvertTemperatureCombined_Core &
+    CALL InvertTemperatureCombined &
            ( D, X, Ye, Ym, Ds, Ts, Yps, Xs, OS, T, .TRUE., T_Guess, iPlaneS, &
              Error, HelmTableElectrons, HelmTableMuons, PlaneCache_Option )
   END SUBROUTINE InvertTemperatureWith_DSYpYl_Guess
@@ -463,7 +463,7 @@ CONTAINS
     TYPE(HelmTableType), INTENT(in) :: HelmTableMuons
     TYPE(CombinedEOSPlaneCacheType), INTENT(out), OPTIONAL :: PlaneCache_Option
 
-    CALL InvertTemperatureCombined_Core &
+    CALL InvertTemperatureCombined &
            ( D, X, Ye, Ym, Ds, Ts, Yps, Xs, OS, T, .FALSE., 0.0_dp, iPlaneS, &
              Error, HelmTableElectrons, HelmTableMuons, PlaneCache_Option )
   END SUBROUTINE InvertTemperatureWith_DSYpYl_NoGuess

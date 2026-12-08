@@ -17,15 +17,16 @@ MODULE wlSoundSpeedModule
   PRIVATE
 
   PUBLIC :: CalculateSoundSpeed
+  PUBLIC :: CalculateSoundSpeed_Combined
+  PUBLIC :: CalculateSoundSpeed_Separate
 
   REAL(dp), PARAMETER :: ln10 = LOG(10.d0)
 
 CONTAINS
 
-  ! This one also calculates derivatives, but maybe you can provide derivatives ?
-  SUBROUTINE CalculateSoundSpeed( D, T, Ye, Ym, D_T, T_T, Yp_T, &
+  SUBROUTINE CalculateSoundSpeed_Combined( D, T, Ye, Ym, D_T, T_T, Yp_T, &
     P_T, OS_P, E_T, OS_E, S_T, OS_S, &
-    HelmTableElectrons, HelmTableMuons, AdiabaticIndex, Cs, SeparateContributions)
+    HelmTableElectrons, HelmTableMuons, AdiabaticIndex, Cs )
 #if defined(WEAKLIB_OMP_OL)
     !$OMP DECLARE TARGET
 #elif defined(WEAKLIB_OACC)
@@ -35,20 +36,40 @@ CONTAINS
     REAL(DP), INTENT(IN) :: D, T, Ye, Ym
     REAL(DP), INTENT(IN) :: D_T(1:), T_T(1:), Yp_T(1:)
     REAL(DP), INTENT(IN) :: P_T(1:,1:,1:), E_T(1:,1:,1:), S_T(1:,1:,1:)
-
     REAL(DP), INTENT(IN) :: OS_P, OS_E, OS_S
-    LOGICAL, INTENT(IN)  :: SeparateContributions
-
     TYPE(HelmTableType), INTENT(IN) :: HelmTableElectrons
     TYPE(HelmTableType), INTENT(IN) :: HelmTableMuons
+    REAL(DP), INTENT(OUT) :: AdiabaticIndex, Cs
 
-    REAL(DP), INTENT(OUT)    :: AdiabaticIndex, Cs
+    REAL(DP) :: Ptot, Etot, Stot
+
+    CALL ComputeTotalEPS_CS &
+           ( D, T, Ye, Ym, D_T, T_T, Yp_T, E_T, P_T, S_T, OS_E, OS_P, OS_S, &
+             HelmTableElectrons, HelmTableMuons, Etot, Ptot, Stot, AdiabaticIndex, Cs )
+
+  END SUBROUTINE CalculateSoundSpeed_Combined
+
+  SUBROUTINE CalculateSoundSpeed_Separate( D, T, Ye, Ym, D_T, T_T, Yp_T, &
+    P_T, OS_P, E_T, OS_E, S_T, OS_S, &
+    HelmTableElectrons, HelmTableMuons, AdiabaticIndex, Cs )
+#if defined(WEAKLIB_OMP_OL)
+    !$OMP DECLARE TARGET
+#elif defined(WEAKLIB_OACC)
+    !$ACC ROUTINE SEQ
+#endif
+
+    REAL(DP), INTENT(IN) :: D, T, Ye, Ym
+    REAL(DP), INTENT(IN) :: D_T(1:), T_T(1:), Yp_T(1:)
+    REAL(DP), INTENT(IN) :: P_T(1:,1:,1:), E_T(1:,1:,1:), S_T(1:,1:,1:)
+    REAL(DP), INTENT(IN) :: OS_P, OS_E, OS_S
+    TYPE(HelmTableType), INTENT(IN) :: HelmTableElectrons
+    TYPE(HelmTableType), INTENT(IN) :: HelmTableMuons
+    REAL(DP), INTENT(OUT) :: AdiabaticIndex, Cs
 
     REAL(DP) :: Pbary, Ebary, Sbary
     REAL(DP) :: Pele , Eele , Sele
     REAL(DP) :: Pmu  , Emu  , Smu
     REAL(DP) :: Prad , Erad , Srad
-    REAL(DP) :: Ptot , Etot , Stot
 
     REAL(DP) :: dPbarydD, dPbarydT
     REAL(DP) :: dEbarydD, dEbarydT
@@ -78,124 +99,133 @@ CONTAINS
 
     Yp = Ye + Ym
 
-    IF (SeparateContributions) THEN
-      ! PHOTONS
-      PhotonGasState % T   = T
-      PhotonGasState % rho = D
+    ! PHOTONS
+    PhotonGasState % T   = T
+    PhotonGasState % rho = D
 
-      CALL PhotonGasEOS(PhotonGasState)
+    CALL PhotonGasEOS(PhotonGasState)
 
-      Prad = PhotonGasState % p
-      Erad = PhotonGasState % e
-      Srad = PhotonGasState % s
+    Prad = PhotonGasState % p
+    Erad = PhotonGasState % e
+    Srad = PhotonGasState % s
 
-      dPraddD = PhotonGasState % dpdr
-      dPraddT = PhotonGasState % dpdt
+    dPraddD = PhotonGasState % dpdr
+    dPraddT = PhotonGasState % dpdt
 
-      dEraddD = PhotonGasState % dedr
-      dEraddT = PhotonGasState % dedt
+    dEraddD = PhotonGasState % dedr
+    dEraddT = PhotonGasState % dedt
 
-      dSraddD = PhotonGasState % dsdr
-      dSraddT = PhotonGasState % dsdt
+    dSraddD = PhotonGasState % dsdr
+    dSraddT = PhotonGasState % dsdt
 
-      ! ELECTRONS
-      ElectronGasState % t    = T
-      ElectronGasState % rho  = D
-      ElectronGasState % yL   = Ye
+    ! ELECTRONS
+    ElectronGasState % t    = T
+    ElectronGasState % rho  = D
+    ElectronGasState % yL   = Ye
 
-      ! calculate electron quantities
-      CALL LeptonGasEOS(HelmTableElectrons, ElectronGasState)
+    CALL LeptonGasEOS(HelmTableElectrons, ElectronGasState)
 
-      Pele = ElectronGasState % p
-      Eele = ElectronGasState % e
-      Sele = ElectronGasState % s
+    Pele = ElectronGasState % p
+    Eele = ElectronGasState % e
+    Sele = ElectronGasState % s
 
-      dPeledD = ElectronGasState % dpdr
-      dPeledT = ElectronGasState % dpdt
+    dPeledD = ElectronGasState % dpdr
+    dPeledT = ElectronGasState % dpdt
 
-      dEeledD = ElectronGasState % dedr
-      dEeledT = ElectronGasState % dedt
+    dEeledD = ElectronGasState % dedr
+    dEeledT = ElectronGasState % dedt
 
-      dSeledD = ElectronGasState % dsdr
-      dSeledT = ElectronGasState % dsdt
+    dSeledD = ElectronGasState % dsdr
+    dSeledT = ElectronGasState % dsdt
 
-      ! MUONS
-      MuonGasState % t    = T
-      MuonGasState % rho  = D
-      MuonGasState % yL   = Ym
+    ! MUONS
+    MuonGasState % t    = T
+    MuonGasState % rho  = D
+    MuonGasState % yL   = Ym
 
-      ! calculate muon quantities
-      CALL LeptonGasEOS(HelmTableMuons, MuonGasState)
+    CALL LeptonGasEOS(HelmTableMuons, MuonGasState)
 
-      Pmu = MuonGasState % p
-      Emu = MuonGasState % e
-      Smu = MuonGasState % s
+    Pmu = MuonGasState % p
+    Emu = MuonGasState % e
+    Smu = MuonGasState % s
 
-      dPmudD = MuonGasState % dpdr
-      dPmudT = MuonGasState % dpdt
+    dPmudD = MuonGasState % dpdr
+    dPmudT = MuonGasState % dpdt
 
-      dEmudD = MuonGasState % dedr
-      dEmudT = MuonGasState % dedt
+    dEmudD = MuonGasState % dedr
+    dEmudT = MuonGasState % dedt
 
-      dSmudD = MuonGasState % dsdr
-      dSmudT = MuonGasState % dsdt
+    dSmudD = MuonGasState % dsdr
+    dSmudT = MuonGasState % dsdt
 
-      ! BARYONIC PART -----------------------------------------------------
-      CALL GetIndexAndDelta_Log( D,  D_T,  iD,  dD  )
-      CALL GetIndexAndDelta_Log( T,  T_T,  iT,  dT  )
-      CALL GetIndexAndDelta_Lin( Yp, Yp_T, iYp, dYp )
+    ! BARYONIC PART -----------------------------------------------------
+    CALL GetIndexAndDelta_Log( D,  D_T,  iD,  dD  )
+    CALL GetIndexAndDelta_Log( T,  T_T,  iT,  dT  )
+    CALL GetIndexAndDelta_Lin( Yp, Yp_T, iYp, dYp )
 
-      aD  = 1.0_dp / ( D * LOG10( D_T(iD+1) / D_T(iD) ) )
-      aT  = 1.0_dp / ( T * LOG10( T_T(iT+1) / T_T(iT) ) )
-      aYp = ln10   / ( Yp_T(iYp+1) - Yp_T(iYp) )
+    aD  = 1.0_dp / ( D * LOG10( D_T(iD+1) / D_T(iD) ) )
+    aT  = 1.0_dp / ( T * LOG10( T_T(iT+1) / T_T(iT) ) )
+    aYp = ln10   / ( Yp_T(iYp+1) - Yp_T(iYp) )
 
-      LocalOffset = MINVAL( P_T(iD:iD+1,iT:iT+1,iYp:iYp+1) )
-      IF (LocalOffset .lt. 0.0_dp) THEN
-          LocalOffset = -1.1d0*LocalOffset
-      ELSE
-          LocalOffset = 0.0_dp
-      ENDIF
-
-      CALL LinearInterpDeriv_Array_Point &
-          ( 1, 1, 1, dD, dT, dYp, aD, aT, aYp, LocalOffset, &
-          LOG10( P_T(iD:iD+1,iT:iT+1,iYp:iYp+1) + LocalOffset ), Pbary, &
-          dPbarydD, dPbarydT )
-
-      CALL LinearInterpDeriv_Array_Point &
-          ( iD, iT, iYp, dD, dT, dYp, aD, aT, aYp, OS_E, E_T, Ebary, &
-          dEbarydD, dEbarydT )
-
-      CALL LinearInterpDeriv_Array_Point &
-          ( iD, iT, iYp, dD, dT, dYp, aD, aT, aYp, OS_S, S_T, Sbary, &
-          dSbarydD, dSbarydT )
-
-      ! D and T in front take care of the derivative
-      ! wr2 logrho and logT. The rho multiplying the denominator in the second
-      ! one makes sure that you have erg/cm^3 instead of erg/g
-      AdiabaticIndex = (D*(dPbarydD + dPeledD + dPmudD + dPraddD) + &
-            T*(dPbarydT + dPeledT + dPmudT + dPraddT)**2.0_DP / &
-            (D*(dEbarydT + dEeledT + dEmudT + dEraddT)) ) / &
-            (Pbary + Pele + Pmu + Prad)
-
-      ! ! Another way of doing it
-      ! Gamma = D*( (dPbarydD + dPeledD + dPmudD + dPraddD)   &
-      !       -     (dSbarydD + dSeledD + dSmudD + dSraddD)   &
-      !       *     (dPbarydT + dPeledT + dPmudT + dPraddT)   &
-      !       /     (dSbarydT + dSeledT + dSmudT + dSraddT) ) &
-      !       /     (Pbary + Pele + Pmu + Prad)
-
-      ! relativistic definition with enthalpy
-      h = (1.0_dp + (Ebary + Eele + Emu + Erad)/cvel**2 + (Pbary + Pele + Pmu + Prad)/D/cvel**2)
-
-      Cs = SQRT(AdiabaticIndex * (Pbary + Pele + Pmu + Prad) / (D*h))
-      Cs = SQRT(AdiabaticIndex * (Pbary + Pele + Pmu + Erad) / (D))
-
+    LocalOffset = MINVAL( P_T(iD:iD+1,iT:iT+1,iYp:iYp+1) )
+    IF (LocalOffset .lt. 0.0_dp) THEN
+        LocalOffset = -1.1d0*LocalOffset
     ELSE
+        LocalOffset = 0.0_dp
+    ENDIF
 
-      CALL ComputeTotalEPS_CS &
-             ( D, T, Ye, Ym, D_T, T_T, Yp_T, E_T, P_T, S_T, OS_E, OS_P, OS_S, &
-               HelmTableElectrons, HelmTableMuons, Etot, Ptot, Stot, AdiabaticIndex, Cs )
+    CALL LinearInterpDeriv_Array_Point &
+        ( 1, 1, 1, dD, dT, dYp, aD, aT, aYp, LocalOffset, &
+        LOG10( P_T(iD:iD+1,iT:iT+1,iYp:iYp+1) + LocalOffset ), Pbary, &
+        dPbarydD, dPbarydT )
 
+    CALL LinearInterpDeriv_Array_Point &
+        ( iD, iT, iYp, dD, dT, dYp, aD, aT, aYp, OS_E, E_T, Ebary, &
+        dEbarydD, dEbarydT )
+
+    CALL LinearInterpDeriv_Array_Point &
+        ( iD, iT, iYp, dD, dT, dYp, aD, aT, aYp, OS_S, S_T, Sbary, &
+        dSbarydD, dSbarydT )
+
+    AdiabaticIndex = (D*(dPbarydD + dPeledD + dPmudD + dPraddD) + &
+          T*(dPbarydT + dPeledT + dPmudT + dPraddT)**2.0_DP / &
+          (D*(dEbarydT + dEeledT + dEmudT + dEraddT)) ) / &
+          (Pbary + Pele + Pmu + Prad)
+
+    h = (1.0_dp + (Ebary + Eele + Emu + Erad)/cvel**2 + (Pbary + Pele + Pmu + Prad)/D/cvel**2)
+
+    Cs = SQRT(AdiabaticIndex * (Pbary + Pele + Pmu + Prad) / (D*h))
+    Cs = SQRT(AdiabaticIndex * (Pbary + Pele + Pmu + Erad) / (D))
+
+  END SUBROUTINE CalculateSoundSpeed_Separate
+
+  ! Backward-compatible dispatcher selecting separate vs combined sound speed.
+  SUBROUTINE CalculateSoundSpeed( D, T, Ye, Ym, D_T, T_T, Yp_T, &
+    P_T, OS_P, E_T, OS_E, S_T, OS_S, &
+    HelmTableElectrons, HelmTableMuons, AdiabaticIndex, Cs, SeparateContributions)
+#if defined(WEAKLIB_OMP_OL)
+    !$OMP DECLARE TARGET
+#elif defined(WEAKLIB_OACC)
+    !$ACC ROUTINE SEQ
+#endif
+
+    REAL(DP), INTENT(IN) :: D, T, Ye, Ym
+    REAL(DP), INTENT(IN) :: D_T(1:), T_T(1:), Yp_T(1:)
+    REAL(DP), INTENT(IN) :: P_T(1:,1:,1:), E_T(1:,1:,1:), S_T(1:,1:,1:)
+    REAL(DP), INTENT(IN) :: OS_P, OS_E, OS_S
+    LOGICAL, INTENT(IN)  :: SeparateContributions
+    TYPE(HelmTableType), INTENT(IN) :: HelmTableElectrons
+    TYPE(HelmTableType), INTENT(IN) :: HelmTableMuons
+    REAL(DP), INTENT(OUT)    :: AdiabaticIndex, Cs
+
+    IF (SeparateContributions) THEN
+      CALL CalculateSoundSpeed_Separate( D, T, Ye, Ym, D_T, T_T, Yp_T, &
+        P_T, OS_P, E_T, OS_E, S_T, OS_S, &
+        HelmTableElectrons, HelmTableMuons, AdiabaticIndex, Cs )
+    ELSE
+      CALL CalculateSoundSpeed_Combined( D, T, Ye, Ym, D_T, T_T, Yp_T, &
+        P_T, OS_P, E_T, OS_E, S_T, OS_S, &
+        HelmTableElectrons, HelmTableMuons, AdiabaticIndex, Cs )
     ENDIF
 
   END SUBROUTINE CalculateSoundSpeed

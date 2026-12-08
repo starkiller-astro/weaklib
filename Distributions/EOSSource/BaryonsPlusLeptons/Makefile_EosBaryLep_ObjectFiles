@@ -5,8 +5,14 @@ WL_EOSSOURCE_SPLIT  = \
   wlHelmholtzEOS.o \
   wlLeptonPhotonGasEOS.o \
   wlEOSComponentsThermodynamicsModule.o \
-  wlSoundSpeedModule.o \
-  wlEosTemperatureCombinedInversionModule.o \
+  wlSoundSpeedModule.o
+
+ifeq ($(INTERPOLATION_SPLIT_TABLE),SEPARATE)
+WL_EOSSOURCE_SPLIT += \
   wlEosTemperatureSeparateInversionModule.o \
-  wlEOSComponentsCombinedInversionModule.o \
   wlEOSComponentsSeparateInversionModule.o
+else
+WL_EOSSOURCE_SPLIT += \
+  wlEosTemperatureCombinedInversionModule.o \
+  wlEOSComponentsCombinedInversionModule.o
+endif

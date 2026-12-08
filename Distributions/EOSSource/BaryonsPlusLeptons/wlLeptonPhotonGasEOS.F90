@@ -75,7 +75,8 @@ MODULE wlLeptonPhotonGasEOS
 
 CONTAINS
 
-  ! Wrapper to make this call easy
+  ! Wrapper to compute combined photon + electron + muon EOS state (P, E, S)
+  ! and optional specific internal energy composition derivatives (dE/dYe, dE/dYm).
   SUBROUTINE GetPhotonLeptonGasEOS(D, T, Ye, Ym, &
     HelmTableElectrons, HelmTableMuons, P, E, S, EnergyCompositionDerivatives_Option, Error_Option)
 #if defined(WEAKLIB_OMP_OL)
@@ -92,7 +93,6 @@ CONTAINS
     INTEGER, INTENT(OUT), OPTIONAL :: Error_Option
     INTEGER :: ResponseError
 
-    ! LOCAL
     TYPE(PhotonGasType) :: PhotonGasState
     TYPE(LeptonGasType) :: LeptonGasState
     TYPE(LeptonFreeEnergyType) :: UnusedPotential
@@ -106,24 +106,22 @@ CONTAINS
     E = 0.0_dp
     S = 0.0_dp
 
-    ! Initialize your states
     PhotonGasState % rho = D
     PhotonGasState % T   = T
 
-    ! Do photons first
     CALL PhotonGasEOS(PhotonGasState)
 
     P = P + PhotonGasState % p
     E = E + PhotonGasState % e
     S = S + PhotonGasState % s
 
-    ! Then electrons
+    ! Electrons
     LeptonGasState % rho = D
     LeptonGasState % T   = T
     LeptonGasState % yL  = Ye
 
-    CALL LeptonGasEOS_Core( HelmTableElectrons, LeptonGasState, &
-      NeedEnergyDerivatives, EnergyDeriv, &
+    CALL EvaluateLeptonGasEOS( HelmTableElectrons, LeptonGasState, &
+      NeedEnergyDerivatives, NeedEnergyDerivatives, EnergyDeriv, &
       UnusedPotential, UnusedDiluteWeight, UnusedPairF, UnusedDiluteF, &
       NeedEnergyDerivatives, ResponseError )
     IF( NeedEnergyDerivatives )THEN
@@ -138,13 +136,13 @@ CONTAINS
     E = E + LeptonGasState % e
     S = S + LeptonGasState % s
 
-    ! Then muons
+    ! Muons
     LeptonGasState % rho = D
     LeptonGasState % T   = T
     LeptonGasState % yL  = Ym
 
-    CALL LeptonGasEOS_Core( HelmTableMuons, LeptonGasState, &
-      NeedEnergyDerivatives, EnergyDeriv, &
+    CALL EvaluateLeptonGasEOS( HelmTableMuons, LeptonGasState, &
+      NeedEnergyDerivatives, NeedEnergyDerivatives, EnergyDeriv, &
       UnusedPotential, UnusedDiluteWeight, UnusedPairF, UnusedDiluteF, &
       NeedEnergyDerivatives, ResponseError )
     IF( NeedEnergyDerivatives )THEN
@@ -170,7 +168,6 @@ CONTAINS
 
     TYPE(PhotonGasType), INTENT(INOUT) :: PhotonGasState
 
-    ! Local variables
     REAL(DP) :: temp, den, tempi, deni
     REAL(DP) :: prad, erad, srad, &
                 dpraddd, dpraddt, &
@@ -216,7 +213,6 @@ CONTAINS
     !$ACC ROUTINE SEQ
 #endif
 
-    !..input arguments
     TYPE(HelmTableType), INTENT(IN)    :: HelmTable
     TYPE(LeptonGasType), INTENT(INOUT) :: LeptonGasState
     ! Optional response of the SAME free-energy potential: dmu/dT [MeV/K]
@@ -244,8 +240,8 @@ CONTAINS
     NeedEnergyDeriv = PRESENT(EnergyCompositionDerivative_Option)
     HasError        = PRESENT(Error_Option)
 
-    CALL LeptonGasEOS_Core( HelmTable, LeptonGasState, &
-      NeedEnergyDeriv, EnergyDeriv, &
+    CALL EvaluateLeptonGasEOS( HelmTable, LeptonGasState, &
+      .TRUE., NeedEnergyDeriv, EnergyDeriv, &
       TableFreeEnergy, DiluteWeightScalar, PairFreeEnergy, DiluteFreeEnergy, &
       HasError, ResponseError )
 
@@ -269,8 +265,12 @@ CONTAINS
 
   END SUBROUTINE LeptonGasEOS
 
-  SUBROUTINE LeptonGasEOS_Core &
-    ( HelmTable, LeptonGasState, NeedEnergyDeriv, EnergyDeriv, &
+  ! Evaluate one lepton species EOS from a single consistent Helmholtz
+  ! free-energy potential. Pair-scale lookups (A0, P0) are performed at most
+  ! once per call; pair-symmetric, Fermi-pair, dilute-blend, and biquintic
+  ! Hermite table evaluations each appear at a single call site.
+  SUBROUTINE EvaluateLeptonGasEOS &
+    ( HelmTable, LeptonGasState, ComputeSecondDerivatives, NeedEnergyDeriv, EnergyDeriv, &
       TableFreeEnergy, DiluteWeightOut, PairFreeEnergyOut, DiluteFreeEnergyOut, &
       HasError, ErrorCode )
 #if defined(WEAKLIB_OMP_OL)
@@ -281,36 +281,22 @@ CONTAINS
 
     TYPE(HelmTableType),        INTENT(IN)    :: HelmTable
     TYPE(LeptonGasType),        INTENT(INOUT) :: LeptonGasState
-    LOGICAL,                    INTENT(IN)    :: NeedEnergyDeriv, HasError
+    LOGICAL,                    INTENT(IN)    :: ComputeSecondDerivatives, NeedEnergyDeriv, HasError
     REAL(DP),                   INTENT(OUT)   :: EnergyDeriv
     TYPE(LeptonFreeEnergyType), INTENT(OUT)   :: TableFreeEnergy
     REAL(DP),                   INTENT(OUT)   :: DiluteWeightOut, PairFreeEnergyOut, DiluteFreeEnergyOut
     INTEGER,                    INTENT(OUT)   :: ErrorCode
 
-    !..declare local variables
-    REAL(DP) :: temp, den, yL, din, deni, tempi
-
-    !..for the interpolations
-    INTEGER  :: iat, jat, iDerivative
+    REAL(DP) :: temp, den, yL, din, nNet, sign_yL, SignedYL
+    REAL(DP) :: A0, LogA0, LA1, LA2, P0, LogP0, LP1, LP2
+    REAL(DP) :: LogAClass, LA1Class, LA2Class
+    REAL(DP) :: etaPair
+    REAL(DP) :: DiluteWeight(6), PairWeight(6)
     REAL(DP) :: free, df_d, df_t, df_tt, df_dt, df_dd
-    REAL(DP) :: xt, xd, mxt, mxd, fi(36),   &
-    si0t, si1t, si2t, si0mt, si1mt, si2mt,  &
-    si0d, si1d, si2d, si0md, si1md, si2md,  &
-    dsi0t, dsi1t, dsi2t, dsi0mt, dsi1mt, dsi2mt,  &
-    dsi0d, dsi1d, dsi2d, dsi0md, dsi1md, dsi2md,  &
-    ddsi0t, ddsi1t, ddsi2t, ddsi0mt, ddsi1mt, ddsi2mt, &
-    ddsi0d, ddsi1d, ddsi2d, ddsi0md, ddsi1md, ddsi2md
-
-    REAL(DP) :: smallt, smalld, hight, highd
-    REAL(DP) :: tstp, dstp, dstpi, tstpi
-    TYPE(HelmholtzStateType) :: HelmState
-    TYPE(LeptonFreeEnergyType) :: ReferenceFreeEnergy
-    TYPE(LeptonGasType) :: ReferenceState
-    REAL(DP) :: etaPair, sign_yL, SignedYL
-    REAL(DP) :: DiluteWeight(6)
-    TYPE(LeptonGasType) :: DiluteState
-    TYPE(LeptonFreeEnergyType) :: DilutePotential
-    INTEGER :: ResponseError
+    INTEGER  :: iat, jat, jT, ResponseError
+    LOGICAL  :: InTable, NeedFermiPair, NeedPairSymRef, UseFermiPair
+    TYPE(HelmholtzStateType)   :: HelmState
+    TYPE(LeptonFreeEnergyType) :: DilutePotential, ReferenceFreeEnergy, AnalyticPotential
 
     EnergyDeriv         = 0.0_DP
     ErrorCode           = 0
@@ -328,10 +314,11 @@ CONTAINS
     den  = LeptonGasState % rho
     yL   = LeptonGasState % yL
 
-    ! Handle negative Ym case
     sign_yL  = SIGN(1.0d0, yL)
     yL       = ABS(yL)
     SignedYL = sign_yL * yL
+    din      = yL * den * HelmTable % DensityScale
+    nNet     = den * SignedYL / rmu
 
     ! Below the temperature table, retain the cold dilute limit.
     IF ( temp < HelmTable % mintemp ) THEN
@@ -364,8 +351,7 @@ CONTAINS
 
     ENDIF
 
-    IF ( (yL*den*HelmTable%DensityScale) > HelmTable % maxdens .OR. &
-         temp   > HelmTable % maxtemp ) THEN
+    IF ( din > HelmTable % maxdens .OR. temp > HelmTable % maxtemp ) THEN
 
       IF( HasError )THEN
         ErrorCode = 1
@@ -383,195 +369,119 @@ CONTAINS
 
     ENDIF
 
-    ! In the nondegenerate massive-gas regime the analytic relativistic
-    ! gas is more accurate than interpolating a cancelling rest-mass term.
-    ! The common-potential transition is controlled by occupation, not by
-    ! an arbitrary net-density floor or the lower edge of a particular file.
+    ! In the nondegenerate massive-gas regime the analytic relativistic gas is
+    ! more accurate than interpolating a cancelling rest-mass term.
     CALL ComputeDilutePairWeight &
-           ( HelmTable, temp, den, SignedYL, DiluteWeight )
+           ( HelmTable, temp, den, SignedYL, DiluteWeight, &
+             LogAClass, LA1Class, LA2Class )
     IF( DiluteWeight(1) > 0.0_DP )THEN
-      CALL EvaluatePairSymmetricExtension &
-             ( HelmTable, temp, den, SignedYL, DiluteState, &
-               DilutePotential, Classical_Option=.TRUE. )
+      CALL EvaluateClassicalDiluteFreeEnergy &
+             ( HelmTable, temp, nNet, LogAClass, LA1Class, LA2Class, &
+               DilutePotential )
     END IF
 
     IF( DiluteWeight(1) >= 1.0_DP )THEN
-      LeptonGasState      = DiluteState
       TableFreeEnergy     = DilutePotential
       DiluteWeightOut     = 1.0_DP
       PairFreeEnergyOut   = DilutePotential%F
       DiluteFreeEnergyOut = DilutePotential%F
+      CALL SetLeptonStateFromFreeEnergy &
+             ( temp, den, SignedYL, TableFreeEnergy, LeptonGasState )
     ELSE
-      ! The logarithmic net-density coordinate is ill-conditioned near pair
-      ! symmetry: the chemical potential is recovered by cancelling its rest
-      ! mass against the tabulated degeneracy parameter.  Use the regular
-      ! pair-symmetric representation throughout the nondegenerate interval,
-      ! not merely below the first net-density table point.
-      CALL ComputePairDegeneracy &
-             ( HelmTable, temp, den, SignedYL, etaPair )
-      IF ( (yL*den*HelmTable%DensityScale) <= HelmTable % mindens .OR. &
-           ABS(etaPair) <= PairSymmetricEtaMin ) THEN
+      ! Interpolate pair temperature scales (A0, P0) once for all downstream
+      ! pair-symmetric, Fermi-pair, and table-join evaluations.
+      CALL InterpolatePairScale &
+             ( HelmTable % PairTemperature, HelmTable % lepton_mass, &
+               HelmTable % ThermalConstant, HelmTable % PairLogA0, &
+               HelmTable % PairDLogA0dT, HelmTable % PairD2LogA0dT2, &
+               temp, jT, A0, LogA0, LA1, LA2 )
+      CALL InterpolatePairScale &
+             ( HelmTable % PairTemperature, HelmTable % lepton_mass, &
+               HelmTable % ThermalConstant, HelmTable % PairLogP0, &
+               HelmTable % PairDLogP0dT, HelmTable % PairD2LogP0dT2, &
+               temp, jT, P0, LogP0, LP1, LP2 )
+
+      etaPair = PairDegeneracyFromScale( nNet, A0, LogA0 )
+      InTable = ( din > HelmTable % mindens ) .AND. ( ABS(etaPair) > PairSymmetricEtaMin )
+
+      NeedFermiPair = ( (.NOT. InTable) .AND. (ABS(etaPair) <= PairSymmetricEtaMax) ) &
+                 .OR. ( InTable .AND. (ABS(etaPair) < PairSymmetricEtaMax .OR. din < HelmTable % d(2)) )
+      UseFermiPair   = NeedFermiPair .AND. ( A0 > TINY(1.0_DP) )
+      NeedPairSymRef = InTable &
+                  .OR. ( (.NOT. InTable) .AND. (ABS(etaPair) > PairSymmetricEtaMax) ) &
+                  .OR. ( NeedFermiPair .AND. (.NOT. UseFermiPair) )
+
+      IF( NeedPairSymRef )THEN
+        CALL EvaluatePairSymmetricFreeEnergy &
+               ( HelmTable % ThermalConstant, temp, nNet, &
+                 A0, LogA0, LA1, LA2, P0, LP1, LP2, ReferenceFreeEnergy )
+      END IF
+
+      IF( UseFermiPair )THEN
+        CALL EvaluateFermiPairFreeEnergy &
+               ( HelmTable, temp, nNet, A0, LA1, LA2, P0, LP1, LP2, AnalyticPotential )
+      ELSE IF( NeedFermiPair )THEN
+        AnalyticPotential = ReferenceFreeEnergy
+      END IF
+
+      IF( .NOT. InTable )THEN
         IF( ABS(etaPair) <= PairSymmetricEtaMax )THEN
-          CALL EvaluateFermiPairExtension &
-                 ( HelmTable, temp, den, SignedYL, LeptonGasState, TableFreeEnergy )
+          TableFreeEnergy = AnalyticPotential
         ELSE
-          CALL EvaluatePairSymmetricExtension &
-                 ( HelmTable, temp, den, SignedYL, LeptonGasState, TableFreeEnergy )
+          TableFreeEnergy = ReferenceFreeEnergy
         END IF
         PairFreeEnergyOut   = TableFreeEnergy%F
         DiluteFreeEnergyOut = PairFreeEnergyOut
         IF( DiluteWeight(1) > 0.0_DP )THEN
           DiluteFreeEnergyOut = DilutePotential%F
           CALL BlendLeptonFreeEnergy &
-                 ( den*SignedYL/rmu, DiluteWeight, DilutePotential, TableFreeEnergy )
-          CALL SetLeptonStateFromFreeEnergy &
-                 ( temp, den, SignedYL, TableFreeEnergy, LeptonGasState )
+                 ( nNet, DiluteWeight, DilutePotential, TableFreeEnergy )
         END IF
         DiluteWeightOut = DiluteWeight(1)
+        CALL SetLeptonStateFromFreeEnergy &
+               ( temp, den, SignedYL, TableFreeEnergy, LeptonGasState )
       ELSE
-        smallt = HelmTable % mintemp
-        smalld = HelmTable % mindens
-        hight  = HelmTable % maxtemp
-        highd  = HelmTable % maxdens
+        CALL EvaluateDepartureHermite &
+               ( HelmTable, temp, din, ComputeSecondDerivatives, &
+                 iat, jat, free, df_d, df_t, df_tt, df_dt, df_dd )
 
-        tstp  = (LOG10(hight) - LOG10(smallt))/real(HelmTable % nPointsTemp -1, dp)
-        dstp  = (LOG10(highd) - LOG10(smalld))/real(HelmTable % nPointsDen -1,  dp)
-
-        tstpi = 1.0_dp / tstp
-        dstpi = 1.0_dp / dstp
-
-        !..enter the table with (yL*den*HelmTable%DensityScale)
-        din   = (yL*den*HelmTable%DensityScale)
-        deni  = 1.0_dp/den
-        tempi = 1.0_dp/temp
-
-        !..hash locate this temperature and density
-        jat = INT( (LOG10(temp) - LOG10(smallt))*tstpi ) + 1
-        jat = MAX( 1, MIN(jat, HelmTable % nPointsTemp-1) )
-        iat = INT( (LOG10(din ) - LOG10(smalld))*dstpi ) + 1
-        iat = MAX( 1, MIN(iat, HelmTable % nPointsDen-1) )
-
-        ! Load precomputed departure of the Helmholtz free energy and its
-        ! derivatives from the pair-symmetric reference at the 4 cell corners.
-        DO iDerivative = 1, 9
-          fi(1 + 4*(iDerivative-1)) = HelmTable % FreeEnergyDeparture(iDerivative, iat,   jat  )
-          fi(2 + 4*(iDerivative-1)) = HelmTable % FreeEnergyDeparture(iDerivative, iat+1, jat  )
-          fi(3 + 4*(iDerivative-1)) = HelmTable % FreeEnergyDeparture(iDerivative, iat,   jat+1)
-          fi(4 + 4*(iDerivative-1)) = HelmTable % FreeEnergyDeparture(iDerivative, iat+1, jat+1)
-        END DO
-
-        !..various differences
-        xt  = MAX( (temp - HelmTable % t(jat)) * HelmTable % dti(jat), 0.0_dp)
-        xd  = MAX( (din  - HelmTable % d(iat)) * HelmTable % ddi(iat), 0.0_dp)
-        mxt = 1.0_dp - xt
-        mxd = 1.0_dp - xd
-
-        !..the six density and six temperature basis functions
-        si0t =   psi0(xt)
-        si1t =   psi1(xt)*HelmTable % dt(jat)
-        si2t =   psi2(xt)*HelmTable % dt2(jat)
-
-        si0mt =  psi0(mxt)
-        si1mt = -psi1(mxt)*HelmTable % dt(jat)
-        si2mt =  psi2(mxt)*HelmTable % dt2(jat)
-
-        si0d =   psi0(xd)
-        si1d =   psi1(xd)*HelmTable % dd(iat)
-        si2d =   psi2(xd)*HelmTable % dd2(iat)
-
-        si0md =  psi0(mxd)
-        si1md = -psi1(mxd)*HelmTable % dd(iat)
-        si2md =  psi2(mxd)*HelmTable % dd2(iat)
-
-        !..derivatives of the weight functions
-        dsi0t =   dpsi0(xt )*HelmTable % dti(jat)
-        dsi1t =   dpsi1(xt )
-        dsi2t =   dpsi2(xt )*HelmTable % dt (jat)
-
-        dsi0mt = -dpsi0(mxt)*HelmTable % dti(jat)
-        dsi1mt =  dpsi1(mxt)
-        dsi2mt = -dpsi2(mxt)*HelmTable % dt (jat)
-
-        dsi0d =   dpsi0(xd )*HelmTable % ddi(iat)
-        dsi1d =   dpsi1(xd )
-        dsi2d =   dpsi2(xd )*HelmTable % dd (iat)
-
-        dsi0md = -dpsi0(mxd)*HelmTable % ddi(iat)
-        dsi1md =  dpsi1(mxd)
-        dsi2md = -dpsi2(mxd)*HelmTable % dd (iat)
-
-        !..second derivatives of the weight functions
-        ddsi0t =   ddpsi0(xt)*HelmTable % dt2i(jat)
-        ddsi1t =   ddpsi1(xt)*HelmTable % dti (jat)
-        ddsi2t =   ddpsi2(xt)
-
-        ddsi0mt =  ddpsi0(mxt)*HelmTable % dt2i(jat)
-        ddsi1mt = -ddpsi1(mxt)*HelmTable % dti (jat)
-        ddsi2mt =  ddpsi2(mxt)
-
-        ddsi0d  =  ddpsi0(xd)*HelmTable % dd2i(iat)
-        ddsi1d  =  ddpsi1(xd)*HelmTable % ddi (iat)
-        ddsi2d  =  ddpsi2(xd)
-        ddsi0md =  ddpsi0(mxd)*HelmTable % dd2i(iat)
-        ddsi1md = -ddpsi1(mxd)*HelmTable % ddi (iat)
-        ddsi2md =  ddpsi2(mxd)
-
-        !..the free energy
-        free  = h5( fi, &
-          si0t,   si1t,   si2t,   si0mt,   si1mt,   si2mt, &
-          si0d,   si1d,   si2d,   si0md,   si1md,   si2md)
-
-        !..derivative with respect to density
-        df_d  = h5( fi, &
-          si0t,   si1t,   si2t,   si0mt,   si1mt,   si2mt, &
-          dsi0d,  dsi1d,  dsi2d,  dsi0md,  dsi1md,  dsi2md)
-
-        !..derivative with respect to temperature
-        df_t = h5( fi, &
-          dsi0t,  dsi1t,  dsi2t,  dsi0mt,  dsi1mt,  dsi2mt, &
-          si0d,   si1d,   si2d,   si0md,   si1md,   si2md)
-
-        !..derivative with respect to temperature**2
-        df_tt = h5( fi, &
-          ddsi0t, ddsi1t, ddsi2t, ddsi0mt, ddsi1mt, ddsi2mt, &
-          si0d,   si1d,   si2d,   si0md,   si1md,   si2md)
-
-        !..derivative with respect to temperature and density
-        df_dt = h5( fi, &
-          dsi0t,  dsi1t,  dsi2t,  dsi0mt,  dsi1mt,  dsi2mt, &
-          dsi0d,  dsi1d,  dsi2d,  dsi0md,  dsi1md,  dsi2md)
-
-        df_dd = h5( fi, &
-          si0t,   si1t,   si2t,   si0mt,   si1mt,   si2mt, &
-          ddsi0d, ddsi1d, ddsi2d, ddsi0md, ddsi1md, ddsi2md)
-
-        ! The tabulated Helmholtz potential is per unit net lepton mass
-        ! density d=rho*|Y|. Include rest energy before differentiating.
-        ! Chemical potential and compressibility must come from this same
-        ! interpolant, not independent bicubic ef/dpdf tables at the join.
-        CALL EvaluatePairSymmetricExtension &
-          (HelmTable,temp,den,SignedYL,ReferenceState,ReferenceFreeEnergy)
-        TableFreeEnergy % F = din*free + ReferenceFreeEnergy%F
-        TableFreeEnergy % FT = din*df_t + ReferenceFreeEnergy%FT
-        TableFreeEnergy % FTT = din*df_tt + ReferenceFreeEnergy%FTT
-        TableFreeEnergy % Fn = sign_yL &
-          / HelmTable%NumberPerMass*(free+din*df_d) + ReferenceFreeEnergy%Fn
-        TableFreeEnergy % nFTn = din*(df_t+din*df_dt)+ReferenceFreeEnergy%nFTn
-        TableFreeEnergy % nnFnn = din*din*(2.0_DP*df_d+din*df_dd)+ReferenceFreeEnergy%nnFnn
-
-        IF( ABS(etaPair) < PairSymmetricEtaMax .OR. &
-            (yL*den*HelmTable%DensityScale) < HelmTable%d(2) )THEN
-          CALL BlendPairSymmetricFreeEnergy &
-            (HelmTable,temp,den,SignedYL,etaPair,TableFreeEnergy)
+        TableFreeEnergy % F   = din * free + ReferenceFreeEnergy % F
+        TableFreeEnergy % FT  = din * df_t + ReferenceFreeEnergy % FT
+        TableFreeEnergy % Fn  = sign_yL / HelmTable % NumberPerMass * (free + din * df_d) &
+                                + ReferenceFreeEnergy % Fn
+        IF( ComputeSecondDerivatives )THEN
+          TableFreeEnergy % FTT   = din * df_tt + ReferenceFreeEnergy % FTT
+          TableFreeEnergy % nFTn  = din * (df_t + din * df_dt) + ReferenceFreeEnergy % nFTn
+          TableFreeEnergy % nnFnn = din * din * (2.0_DP * df_d + din * df_dd) &
+                                    + ReferenceFreeEnergy % nnFnn
+        ELSE
+          TableFreeEnergy % FTT   = 0.0_DP
+          TableFreeEnergy % nFTn  = 0.0_DP
+          TableFreeEnergy % nnFnn = 0.0_DP
         END IF
+
+        IF( NeedFermiPair )THEN
+          CALL ComputePairJoinWeight &
+                 ( HelmTable, din, nNet, A0, LA1, LA2, etaPair, PairWeight )
+          IF( PairWeight(1) >= 0.0_DP )THEN
+            ! Analytic + w * (Table - Analytic) uses the same blend identity as
+            ! BlendLeptonFreeEnergy with Reference=TableFreeEnergy, Potential=AnalyticPotential.
+            CALL BlendLeptonFreeEnergy &
+                   ( nNet, PairWeight, TableFreeEnergy, AnalyticPotential )
+            TableFreeEnergy = AnalyticPotential
+          ELSE
+            TableFreeEnergy = AnalyticPotential
+          END IF
+        END IF
+
         IF( DiluteWeight(1) > 0.0_DP )THEN
           CALL BlendLeptonFreeEnergy &
-                 ( den*SignedYL/rmu, DiluteWeight, DilutePotential, TableFreeEnergy )
+                 ( nNet, DiluteWeight, DilutePotential, TableFreeEnergy )
         END IF
-        CALL SetLeptonStateFromFreeEnergy &
-          (temp,den,SignedYL,TableFreeEnergy,LeptonGasState)
 
-        ! There are some negatives in the table
+        CALL SetLeptonStateFromFreeEnergy &
+               ( temp, den, SignedYL, TableFreeEnergy, LeptonGasState )
+
         IF (LeptonGasState % p < 0.0_dp .OR. &
             LeptonGasState % e < 0.0_dp .OR. &
             LeptonGasState % s < 0.0_dp ) THEN
@@ -599,9 +509,6 @@ CONTAINS
             CALL MPI_Abort( MPI_COMM_WORLD, 1, AbortStatus )
           END BLOCK
 #endif
-
-          ! Or if you do not want to STOP perhaps set everything to zero?
-          ! But negative pressures is a bad sign
           LeptonGasState % p    = 0.0_dp
           LeptonGasState % dpdT = 0.0_dp
           LeptonGasState % dpdr = 0.0_dp
@@ -630,7 +537,143 @@ CONTAINS
       ErrorCode = ResponseError
     END IF
 
-  END SUBROUTINE LeptonGasEOS_Core
+  END SUBROUTINE EvaluateLeptonGasEOS
+
+  ! Factored 6x6 biquintic Hermite contraction over the precomputed departure
+  ! table HelmTable%FreeEnergyDeparture(1:9, iat:iat+1, jat:jat+1).
+  ! Contracts the temperature basis first (c0, c1, and optionally c2), then
+  ! contracts density weights (wd, dwd, and optionally ddwd).
+  SUBROUTINE EvaluateDepartureHermite &
+    ( HelmTable, temp, din, ComputeSecondDerivatives, &
+      iat, jat, free, df_d, df_t, df_tt, df_dt, df_dd )
+#if defined(WEAKLIB_OMP_OL)
+    !$OMP DECLARE TARGET
+#elif defined(WEAKLIB_OACC)
+    !$ACC ROUTINE SEQ
+#endif
+
+    TYPE(HelmTableType), INTENT(IN)  :: HelmTable
+    REAL(DP),            INTENT(IN)  :: temp, din
+    LOGICAL,             INTENT(IN)  :: ComputeSecondDerivatives
+    INTEGER,             INTENT(OUT) :: iat, jat
+    REAL(DP),            INTENT(OUT) :: free, df_d, df_t, df_tt, df_dt, df_dd
+
+    REAL(DP) :: smallt, smalld, hight, highd, tstp, dstp
+    REAL(DP) :: xt, xd, mxt, mxd, dtj, dt2j, dtij, dt2ij, ddi, dd2i, ddii, dd2ii
+    REAL(DP) :: wt(6), dwt(6), ddwt(6), wd(6), dwd(6), ddwd(6)
+    REAL(DP) :: C(6,6), c0(6), c1(6), c2(6)
+    INTEGER  :: a
+
+    smallt = HelmTable % mintemp
+    smalld = HelmTable % mindens
+    hight  = HelmTable % maxtemp
+    highd  = HelmTable % maxdens
+
+    tstp = (LOG10(hight) - LOG10(smallt)) / REAL(HelmTable % nPointsTemp - 1, dp)
+    dstp = (LOG10(highd) - LOG10(smalld)) / REAL(HelmTable % nPointsDen  - 1, dp)
+
+    jat = INT( (LOG10(temp) - LOG10(smallt)) / tstp ) + 1
+    jat = MAX( 1, MIN(jat, HelmTable % nPointsTemp - 1) )
+    iat = INT( (LOG10(din ) - LOG10(smalld)) / dstp ) + 1
+    iat = MAX( 1, MIN(iat, HelmTable % nPointsDen  - 1) )
+
+    dtj  = HelmTable % dt (jat)
+    dt2j = HelmTable % dt2(jat)
+    dtij = HelmTable % dti(jat)
+    ddi  = HelmTable % dd (iat)
+    dd2i = HelmTable % dd2(iat)
+    ddii = HelmTable % ddi(iat)
+
+    xt  = MAX( (temp - HelmTable % t(jat)) * dtij, 0.0_dp )
+    xd  = MAX( (din  - HelmTable % d(iat)) * ddii, 0.0_dp )
+    mxt = 1.0_dp - xt
+    mxd = 1.0_dp - xd
+
+    ! Basis vectors ordered as (0, 0m, 1, 1m, 2, 2m) matching C(row=d, col=t).
+    wt(1)  =  psi0(xt)
+    wt(2)  =  psi0(mxt)
+    wt(3)  =  psi1(xt)  * dtj
+    wt(4)  = -psi1(mxt) * dtj
+    wt(5)  =  psi2(xt)  * dt2j
+    wt(6)  =  psi2(mxt) * dt2j
+
+    wd(1)  =  psi0(xd)
+    wd(2)  =  psi0(mxd)
+    wd(3)  =  psi1(xd)  * ddi
+    wd(4)  = -psi1(mxd) * ddi
+    wd(5)  =  psi2(xd)  * dd2i
+    wd(6)  =  psi2(mxd) * dd2i
+
+    dwt(1) =  dpsi0(xt)  * dtij
+    dwt(2) = -dpsi0(mxt) * dtij
+    dwt(3) =  dpsi1(xt)
+    dwt(4) =  dpsi1(mxt)
+    dwt(5) =  dpsi2(xt)  * dtj
+    dwt(6) = -dpsi2(mxt) * dtj
+
+    dwd(1) =  dpsi0(xd)  * ddii
+    dwd(2) = -dpsi0(mxd) * ddii
+    dwd(3) =  dpsi1(xd)
+    dwd(4) =  dpsi1(mxd)
+    dwd(5) =  dpsi2(xd)  * ddi
+    dwd(6) = -dpsi2(mxd) * ddi
+
+    ! Pack FreeEnergyDeparture(1:9, iat:iat+1, jat:jat+1) into C(1:6, 1:6):
+    ! iDerivative ordering: 1=f, 2=ft, 3=ftt, 4=fd, 5=fdd, 6=fdt, 7=fddt, 8=fdtt, 9=fddtt.
+    C(1:2, 1:2) = HelmTable % FreeEnergyDeparture(1, iat:iat+1, jat:jat+1)
+    C(1:2, 3:4) = HelmTable % FreeEnergyDeparture(2, iat:iat+1, jat:jat+1)
+    C(1:2, 5:6) = HelmTable % FreeEnergyDeparture(3, iat:iat+1, jat:jat+1)
+    C(3:4, 1:2) = HelmTable % FreeEnergyDeparture(4, iat:iat+1, jat:jat+1)
+    C(5:6, 1:2) = HelmTable % FreeEnergyDeparture(5, iat:iat+1, jat:jat+1)
+    C(3:4, 3:4) = HelmTable % FreeEnergyDeparture(6, iat:iat+1, jat:jat+1)
+    C(5:6, 3:4) = HelmTable % FreeEnergyDeparture(7, iat:iat+1, jat:jat+1)
+    C(3:4, 5:6) = HelmTable % FreeEnergyDeparture(8, iat:iat+1, jat:jat+1)
+    C(5:6, 5:6) = HelmTable % FreeEnergyDeparture(9, iat:iat+1, jat:jat+1)
+
+    DO a = 1, 6
+      c0(a) = C(a,1)*wt(1)  + C(a,2)*wt(2)  + C(a,3)*wt(3)  &
+            + C(a,4)*wt(4)  + C(a,5)*wt(5)  + C(a,6)*wt(6)
+      c1(a) = C(a,1)*dwt(1) + C(a,2)*dwt(2) + C(a,3)*dwt(3) &
+            + C(a,4)*dwt(4) + C(a,5)*dwt(5) + C(a,6)*dwt(6)
+    END DO
+
+    free = wd(1)*c0(1)  + wd(2)*c0(2)  + wd(3)*c0(3)  + wd(4)*c0(4)  + wd(5)*c0(5)  + wd(6)*c0(6)
+    df_d = dwd(1)*c0(1) + dwd(2)*c0(2) + dwd(3)*c0(3) + dwd(4)*c0(4) + dwd(5)*c0(5) + dwd(6)*c0(6)
+    df_t = wd(1)*c1(1)  + wd(2)*c1(2)  + wd(3)*c1(3)  + wd(4)*c1(4)  + wd(5)*c1(5)  + wd(6)*c1(6)
+
+    IF( ComputeSecondDerivatives )THEN
+      dt2ij = HelmTable % dt2i(jat)
+      dd2ii = HelmTable % dd2i(iat)
+
+      ddwt(1) =  ddpsi0(xt)  * dt2ij
+      ddwt(2) =  ddpsi0(mxt) * dt2ij
+      ddwt(3) =  ddpsi1(xt)  * dtij
+      ddwt(4) = -ddpsi1(mxt) * dtij
+      ddwt(5) =  ddpsi2(xt)
+      ddwt(6) =  ddpsi2(mxt)
+
+      ddwd(1) =  ddpsi0(xd)  * dd2ii
+      ddwd(2) =  ddpsi0(mxd) * dd2ii
+      ddwd(3) =  ddpsi1(xd)  * ddii
+      ddwd(4) = -ddpsi1(mxd) * ddii
+      ddwd(5) =  ddpsi2(xd)
+      ddwd(6) =  ddpsi2(mxd)
+
+      DO a = 1, 6
+        c2(a) = C(a,1)*ddwt(1) + C(a,2)*ddwt(2) + C(a,3)*ddwt(3) &
+              + C(a,4)*ddwt(4) + C(a,5)*ddwt(5) + C(a,6)*ddwt(6)
+      END DO
+
+      df_tt = wd(1)*c2(1)   + wd(2)*c2(2)   + wd(3)*c2(3)   + wd(4)*c2(4)   + wd(5)*c2(5)   + wd(6)*c2(6)
+      df_dt = dwd(1)*c1(1)  + dwd(2)*c1(2)  + dwd(3)*c1(3)  + dwd(4)*c1(4)  + dwd(5)*c1(5)  + dwd(6)*c1(6)
+      df_dd = ddwd(1)*c0(1) + ddwd(2)*c0(2) + ddwd(3)*c0(3) + ddwd(4)*c0(4) + ddwd(5)*c0(5) + ddwd(6)*c0(6)
+    ELSE
+      df_tt = 0.0_dp
+      df_dt = 0.0_dp
+      df_dd = 0.0_dp
+    END IF
+
+  END SUBROUTINE EvaluateDepartureHermite
 
   SUBROUTINE ComputeLeptonEnergyCompositionResponse &
     (Temperature,Density,SignedYL,Potential,EnergyDerivative,Error)
@@ -689,8 +732,6 @@ CONTAINS
         RETURN
       END IF
       MuDerivatives(1) = (Potential%nFTn/nNet)/ergmev
-      ! Divide in this order: F_nn itself need not be representable,
-      ! whereas (n^2 F_nn / n) / Y normally is.
       LogResponse = LOG(ABS(Potential%nnFnn))-LOG(ABS(nNet))-LOG(ABS(SignedYL))-LOG(ergmev)
       IF( LogResponse > LOG(HUGE(1.0_DP)) )THEN
         Error = 4
@@ -728,8 +769,6 @@ CONTAINS
       END IF
       DiluteSusceptibility = EXP(LogResponse)+EXP(LogCorrection)
       IF( DiluteWeight < 1.0_DP )THEN
-        ! At n=0: w_n=0, w_nn=-wa*wb1/A_classical^2.
-        ! The weight's Hessian multiplies the unblended free-energy difference.
         a = HelmTable%lepton_mass/Theta
         CALL SmoothTransition(a-12.0_DP,4.0_DP,wa,wa1,wa2)
         CALL SmoothTransition(a-13.0_DP,4.0_DP,wb,wb1,wb2)
@@ -752,14 +791,6 @@ CONTAINS
     TYPE(HelmTableType), INTENT(IN) :: HelmTable
     REAL(DP), INTENT(IN)  :: Temperature, Density, SignedYL
     REAL(DP), INTENT(OUT) :: Eta
-    ! PairFraction_Option is the pair-symmetric classical number scale per
-    ! baryon, rmu*A0/Density, at the same Temperature [K], Density [g/cm^3]
-    ! and immutable HelmTable as Eta. It reuses the existing interpolation;
-    ! it is a value, not an EOS directional derivative or a new inversion.
-    ! The caller must convert WeakLib's thermal convention if interpreting
-    ! it as the zero limit of SignedYL/tanh(mu/(k_B*Temperature)).
-    ! Return zero if A0 underflows. Inputs/outputs must not alias; callers
-    ! own positive Temperature/Density and the initialized table domain.
     REAL(DP), INTENT(OUT), OPTIONAL :: PairFraction_Option
 
     INTEGER :: jT
@@ -823,156 +854,114 @@ CONTAINS
 
   END SUBROUTINE ComputePairLeptonFraction
 
-  SUBROUTINE EvaluatePairSymmetricExtension &
-    ( HelmTable, Temperature, Density, SignedYL, LeptonGasState, &
-      FreeEnergy_Option, Classical_Option )
+  ! Pure pair-symmetric free-energy density and derivatives from pre-evaluated
+  ! temperature scales (A0, LogA0, dLogA0dT, d2LogA0dT2, P0, dLogP0dT, d2LogP0dT2).
+  SUBROUTINE EvaluatePairSymmetricFreeEnergy &
+    ( ThermalConstant, Temperature, nNet, &
+      A0, LogA0, dLogA0dT, d2LogA0dT2, P0, dLogP0dT, d2LogP0dT2, Potential )
 #if defined(WEAKLIB_OMP_OL)
     !$OMP DECLARE TARGET
 #elif defined(WEAKLIB_OACC)
     !$ACC ROUTINE SEQ
 #endif
 
-    TYPE(HelmTableType), INTENT(IN)    :: HelmTable
-    REAL(DP), INTENT(IN)               :: Temperature, Density, SignedYL
-    TYPE(LeptonGasType), INTENT(INOUT) :: LeptonGasState
-    TYPE(LeptonFreeEnergyType), INTENT(OUT), OPTIONAL :: FreeEnergy_Option
-    LOGICAL, INTENT(IN), OPTIONAL :: Classical_Option
+    REAL(DP), INTENT(IN)  :: ThermalConstant, Temperature, nNet
+    REAL(DP), INTENT(IN)  :: A0, LogA0, dLogA0dT, d2LogA0dT2, P0, dLogP0dT, d2LogP0dT2
+    TYPE(LeptonFreeEnergyType), INTENT(OUT) :: Potential
 
-    INTEGER :: jT
-    REAL(DP) :: A0, AMinusR, dLogA0dT, d2LogA0dT2, LogA0
-    REAL(DP) :: dLogP0dT, d2LogP0dT2
-    REAL(DP) :: F, F_T, F_TT, F_n, F_Tn
-    REAL(DP) :: G, G_T, G_TT, eta, nNet, P0, P0_T, P0_TT
-    REAL(DP) :: R, entropyUnit, LogP0, theta
-    REAL(DP) :: LogZ2, LZ21, LZ22, LogD, LD1, LD2, LE1, LE2
-    REAL(DP) :: CorrectionD, CorrectionE, CorrectionFn
+    REAL(DP) :: AMinusR, eta, G, G_T, G_TT, P0_T, P0_TT, R, theta, F_Tn
 
-    LeptonGasState%T = Temperature
-    LeptonGasState%rho = Density
-    LeptonGasState%yL = SignedYL
-
-    CALL InterpolatePairScale &
-           ( HelmTable % PairTemperature, HelmTable%lepton_mass, HelmTable%ThermalConstant, HelmTable % PairLogP0, &
-             HelmTable % PairDLogP0dT, HelmTable % PairD2LogP0dT2, Temperature, jT, &
-             P0, LogP0, dLogP0dT, d2LogP0dT2 )
-    CALL InterpolatePairScale &
-           ( HelmTable % PairTemperature, HelmTable%lepton_mass, HelmTable%ThermalConstant, HelmTable % PairLogA0, &
-             HelmTable % PairDLogA0dT, HelmTable % PairD2LogA0dT2, Temperature, jT, &
-             A0, LogA0, dLogA0dT, d2LogA0dT2 )
-
-    IF( PRESENT(Classical_Option) )THEN
-      IF( Classical_Option )THEN
-        CALL ComputeClassicalPairScales &
-               ( Temperature, HelmTable%lepton_mass, HelmTable%ThermalConstant, HelmTable%HbarC, LogA0, dLogA0dT, d2LogA0dT2 )
-        A0 = EXP(LogA0)
-        LogP0 = LogA0 + LOG(HelmTable%ThermalConstant*Temperature*ergmev)
-        P0 = EXP(LogP0)
-        dLogP0dT = dLogA0dT + 1.0_DP/Temperature
-        d2LogP0dT2 = d2LogA0dT2 - 1.0_DP/(Temperature*Temperature)
-      END IF
-    END IF
-
-    theta = HelmTable%ThermalConstant * Temperature
-    nNet  = Density * SignedYL / rmu
-
-    eta = PairDegeneracyFromScale(nNet,A0,LogA0)
-    R = HYPOT(A0,nNet)
+    theta = ThermalConstant * Temperature
+    eta   = PairDegeneracyFromScale( nNet, A0, LogA0 )
+    R     = HYPOT( A0, nNet )
 
     IF( R > 0.0_DP )THEN
       AMinusR = -nNet * ( nNet / ( A0 + R ) )
     ELSE
       AMinusR = 0.0_DP
     END IF
-    G       = nNet * eta + AMinusR
-    G_T     = dLogA0dT * AMinusR
+
+    G   = nNet * eta + AMinusR
+    G_T = dLogA0dT * AMinusR
     IF( R > 0.0_DP )THEN
-      G_TT = d2LogA0dT2 * AMinusR &
-             - dLogA0dT*dLogA0dT * A0 * ( AMinusR / R )
+      G_TT = d2LogA0dT2 * AMinusR - dLogA0dT * dLogA0dT * A0 * ( AMinusR / R )
     ELSE
       G_TT = 0.0_DP
     END IF
 
     P0_T  = P0 * dLogP0dT
-    P0_TT = P0 * ( d2LogP0dT2 + dLogP0dT*dLogP0dT )
+    P0_TT = P0 * ( d2LogP0dT2 + dLogP0dT * dLogP0dT )
 
-    F    = -P0 + ergmev * theta * G
-    F_T  = -P0_T + ergmev * ( HelmTable%ThermalConstant * G + theta * G_T )
-    F_TT = -P0_TT + ergmev * ( 2.0_DP * HelmTable%ThermalConstant * G_T &
-                               + theta * G_TT )
-    F_n  = ergmev * theta * eta
+    Potential % F    = -P0 + ergmev * theta * G
+    Potential % FT   = -P0_T + ergmev * ( ThermalConstant * G + theta * G_T )
+    Potential % FTT  = -P0_TT + ergmev * ( 2.0_DP * ThermalConstant * G_T + theta * G_TT )
+    Potential % Fn   = ergmev * theta * eta
     IF( R > 0.0_DP )THEN
-      F_Tn = ergmev * ( HelmTable%ThermalConstant * eta &
-                        - theta * ( nNet / R ) * dLogA0dT )
+      F_Tn = ergmev * ( ThermalConstant * eta - theta * ( nNet / R ) * dLogA0dT )
+      Potential % nFTn  = nNet * F_Tn
+      Potential % nnFnn = ergmev * theta * nNet * ( nNet / R )
     ELSE
-      F_Tn = 0.0_DP
+      Potential % nFTn  = 0.0_DP
+      Potential % nnFnn = 0.0_DP
     END IF
 
-    CorrectionD = 0.0_DP
-    CorrectionE = 0.0_DP
-    IF( PRESENT(Classical_Option) )THEN
-      IF( Classical_Option )THEN
-        ! First Fermi correction to the Legendre-transformed dilute gas:
-        ! F_FD=F_MB+D+2D(n/A0)^2+O(f_max^2), D=theta*Z_2/4.
-        ! Z_2=2 Z_1(T/2). Keep the density-dependent term in logarithms:
-        ! D can underflow while D(n/A0)^2 remains representable.
-        CALL ComputeClassicalPairScales &
-               ( 0.5_DP*Temperature, HelmTable%lepton_mass, HelmTable%ThermalConstant, HelmTable%HbarC, LogZ2, LZ21, LZ22 )
-        LogD = LOG(ergmev*theta/2.0_DP)+LogZ2
-        LD1 = 1.0_DP/Temperature+0.5_DP*LZ21
-        LD2 = -1.0_DP/(Temperature*Temperature)+0.25_DP*LZ22
-        LE1 = LD1-2.0_DP*dLogA0dT
-        LE2 = LD2-2.0_DP*d2LogA0dT2
-        CorrectionD = EXP(LogD)
-        CorrectionFn = 0.0_DP
-        IF( nNet /= 0.0_DP )THEN
-          CorrectionE = EXP(LogD+LOG(2.0_DP)+2.0_DP*(LOG(ABS(nNet))-LogA0))
-          CorrectionFn = SIGN(EXP(LogD+LOG(4.0_DP)+LOG(ABS(nNet))-2.0_DP*LogA0),nNet)
-        END IF
-        F = F+CorrectionD+CorrectionE
-        F_T = F_T+CorrectionD*LD1+CorrectionE*LE1
-        F_TT = F_TT+CorrectionD*(LD1*LD1+LD2)+CorrectionE*(LE1*LE1+LE2)
-        F_n = F_n+CorrectionFn
-        F_Tn = F_Tn+CorrectionFn*LE1
-      END IF
+  END SUBROUTINE EvaluatePairSymmetricFreeEnergy
+
+  ! Classical relativistic dilute free energy with first Fermi-Dirac correction.
+  ! Reuses (LogA0, dLogA0dT, d2LogA0dT2) already computed in ComputeDilutePairWeight.
+  SUBROUTINE EvaluateClassicalDiluteFreeEnergy &
+    ( HelmTable, Temperature, nNet, LogA0, dLogA0dT, d2LogA0dT2, Potential )
+#if defined(WEAKLIB_OMP_OL)
+    !$OMP DECLARE TARGET
+#elif defined(WEAKLIB_OACC)
+    !$ACC ROUTINE SEQ
+#endif
+
+    TYPE(HelmTableType), INTENT(IN) :: HelmTable
+    REAL(DP), INTENT(IN) :: Temperature, nNet, LogA0, dLogA0dT, d2LogA0dT2
+    TYPE(LeptonFreeEnergyType), INTENT(OUT) :: Potential
+
+    REAL(DP) :: A0, LogP0, P0, dLogP0dT, d2LogP0dT2, theta
+    REAL(DP) :: LogZ2, LZ21, LZ22, LogD, LD1, LD2, LE1, LE2
+    REAL(DP) :: CorrectionD, CorrectionE, CorrectionFn
+
+    theta      = HelmTable % ThermalConstant * Temperature
+    A0         = EXP( LogA0 )
+    LogP0      = LogA0 + LOG( theta * ergmev )
+    P0         = EXP( LogP0 )
+    dLogP0dT   = dLogA0dT + 1.0_DP / Temperature
+    d2LogP0dT2 = d2LogA0dT2 - 1.0_DP / ( Temperature * Temperature )
+
+    CALL EvaluatePairSymmetricFreeEnergy &
+           ( HelmTable % ThermalConstant, Temperature, nNet, &
+             A0, LogA0, dLogA0dT, d2LogA0dT2, P0, dLogP0dT, d2LogP0dT2, Potential )
+
+    ! First Fermi correction to the Legendre-transformed dilute gas:
+    ! F_FD = F_MB + D + 2*D*(n/A0)^2 + O(f_max^2), D = theta * Z_2 / 4, Z_2 = 2*Z_1(T/2).
+    CALL ComputeClassicalPairScales &
+           ( 0.5_DP * Temperature, HelmTable % lepton_mass, &
+             HelmTable % ThermalConstant, HelmTable % HbarC, LogZ2, LZ21, LZ22 )
+    LogD = LOG( ergmev * theta / 2.0_DP ) + LogZ2
+    LD1  = 1.0_DP / Temperature + 0.5_DP * LZ21
+    LD2  = -1.0_DP / ( Temperature * Temperature ) + 0.25_DP * LZ22
+    LE1  = LD1 - 2.0_DP * dLogA0dT
+    LE2  = LD2 - 2.0_DP * d2LogA0dT2
+    CorrectionD  = EXP( LogD )
+    CorrectionE  = 0.0_DP
+    CorrectionFn = 0.0_DP
+    IF( nNet /= 0.0_DP )THEN
+      CorrectionE  = EXP( LogD + LOG(2.0_DP) + 2.0_DP * ( LOG(ABS(nNet)) - LogA0 ) )
+      CorrectionFn = SIGN( EXP( LogD + LOG(4.0_DP) + LOG(ABS(nNet)) - 2.0_DP * LogA0 ), nNet )
     END IF
 
-    LeptonGasState % p    = P0 - ergmev * theta * AMinusR+CorrectionE-CorrectionD
-    LeptonGasState % dpdT = nNet * F_Tn - F_T
-    IF( R > 0.0_DP )THEN
-      LeptonGasState % dpdr = ( ABS(SignedYL) / rmu ) * ergmev * theta &
-                              * ABS( nNet / R )
-    ELSE
-      LeptonGasState % dpdr = 0.0_DP
-    END IF
-    LeptonGasState % dpdr = LeptonGasState%dpdr+2.0_DP*CorrectionE/Density
+    Potential % F     = Potential % F     + CorrectionD + CorrectionE
+    Potential % FT    = Potential % FT    + CorrectionD * LD1 + CorrectionE * LE1
+    Potential % FTT   = Potential % FTT   + CorrectionD * (LD1*LD1 + LD2) + CorrectionE * (LE1*LE1 + LE2)
+    Potential % Fn    = Potential % Fn    + CorrectionFn
+    Potential % nFTn  = Potential % nFTn  + nNet * ( CorrectionFn * LE1 )
+    Potential % nnFnn = Potential % nnFnn + 2.0_DP * CorrectionE
 
-    LeptonGasState % e    = ( F - Temperature * F_T ) / Density
-    LeptonGasState % dedT = -Temperature * F_TT / Density
-    LeptonGasState % dedr = &
-      ( nNet * ( F_n - Temperature * F_Tn ) &
-        - ( F - Temperature * F_T ) ) / ( Density * Density )
-
-    entropyUnit = kmev * ergmev / rmu
-    LeptonGasState % s    = -F_T / Density / entropyUnit
-    LeptonGasState % dsdT = -F_TT / Density / entropyUnit
-    LeptonGasState % dsdr = &
-      ( -nNet * F_Tn + F_T ) &
-      / ( Density * Density ) / entropyUnit
-
-    LeptonGasState % mu = F_n / ergmev
-
-    IF( PRESENT(FreeEnergy_Option) )THEN
-      FreeEnergy_Option%F = F
-      FreeEnergy_Option%FT = F_T
-      FreeEnergy_Option%FTT = F_TT
-      FreeEnergy_Option%Fn = F_n
-      FreeEnergy_Option%nFTn = nNet*F_Tn
-      FreeEnergy_Option%nnFnn = 0.0_DP
-      IF( R > 0.0_DP ) FreeEnergy_Option%nnFnn = ergmev*theta*nNet*(nNet/R)
-      FreeEnergy_Option%nnFnn = FreeEnergy_Option%nnFnn+2.0_DP*CorrectionE
-    END IF
-
-  END SUBROUTINE EvaluatePairSymmetricExtension
+  END SUBROUTINE EvaluateClassicalDiluteFreeEnergy
 
   SUBROUTINE InterpolatePairDensitySeries &
     ( HelmTable, Temperature, Series )
@@ -1012,39 +1001,26 @@ CONTAINS
 
   END SUBROUTINE InterpolatePairDensitySeries
 
-  SUBROUTINE EvaluateFermiPairExtension &
-    ( HelmTable, Temperature, Density, SignedYL, State, Potential )
+  ! Regular Fermi pair free-energy expansion using pre-interpolated (A0, P0) scales.
+  ! Caller guarantees A0 > TINY(1.0_DP).
+  SUBROUTINE EvaluateFermiPairFreeEnergy &
+    ( HelmTable, Temperature, nNet, A0, LA1, LA2, P0, LP1, LP2, Potential )
 #if defined(WEAKLIB_OMP_OL)
     !$OMP DECLARE TARGET
 #elif defined(WEAKLIB_OACC)
     !$ACC ROUTINE SEQ
 #endif
     TYPE(HelmTableType), INTENT(IN) :: HelmTable
-    REAL(DP), INTENT(IN) :: Temperature, Density, SignedYL
-    TYPE(LeptonGasType), INTENT(OUT) :: State
+    REAL(DP), INTENT(IN) :: Temperature, nNet, A0, LA1, LA2, P0, LP1, LP2
     TYPE(LeptonFreeEnergyType), INTENT(OUT) :: Potential
-    REAL(DP) :: Series(3,nPairDensityTerms), A0, LogA, LA1, LA2, P0, LogP, LP1, LP2
-    REAL(DP) :: eta, eta2, ratio, value, slope, step, power, theta, nNet, etaT
+    REAL(DP) :: Series(3,nPairDensityTerms)
+    REAL(DP) :: eta, eta2, ratio, value, slope, step, power, theta, etaT
     REAL(DP) :: pressure, pressureT, pressureTT, nT, LX, LXX, c, ct, ctt
-    INTEGER :: jT, j, iteration
+    INTEGER :: j, iteration
 
-    CALL InterpolatePairScale &
-           ( HelmTable%PairTemperature, HelmTable%lepton_mass, HelmTable%ThermalConstant, HelmTable%PairLogA0, &
-             HelmTable%PairDLogA0dT, HelmTable%PairD2LogA0dT2, Temperature, jT, A0, LogA, LA1, LA2 )
-    CALL InterpolatePairScale &
-           ( HelmTable%PairTemperature, HelmTable%lepton_mass, HelmTable%ThermalConstant, HelmTable%PairLogP0, &
-             HelmTable%PairDLogP0dT, HelmTable%PairD2LogP0dT2, Temperature, jT, P0, LogP, LP1, LP2 )
-    IF( A0 <= TINY(1.0_DP) )THEN
-      CALL EvaluatePairSymmetricExtension(HelmTable,Temperature,Density,SignedYL,State,Potential)
-      RETURN
-    END IF
     CALL InterpolatePairDensitySeries(HelmTable,Temperature,Series)
-    nNet = Density*SignedYL/rmu
     ratio = nNet/A0
     eta = ASINH(ratio)
-    ! Only the regular, bounded near-pair interval enters this inversion.
-    ! This is not a nested thermodynamic solve: seven polynomial terms,
-    ! with a positive slope and a few scalar Newton corrections.
     DO iteration = 1, 12
       eta2 = eta*eta
       value = Series(1,nPairDensityTerms)
@@ -1084,9 +1060,8 @@ CONTAINS
     Potential%Fn = ergmev*theta*eta
     Potential%nFTn = nNet*ergmev*HelmTable%ThermalConstant*(eta+Temperature*etaT)
     Potential%nnFnn = ergmev*theta*nNet*(ratio/slope)
-    CALL SetLeptonStateFromFreeEnergy(Temperature,Density,SignedYL,Potential,State)
 
-  END SUBROUTINE EvaluateFermiPairExtension
+  END SUBROUTINE EvaluateFermiPairFreeEnergy
 
   SUBROUTINE SetLeptonStateFromFreeEnergy &
     (Temperature,Density,SignedYL,Potential,State)
@@ -1120,7 +1095,8 @@ CONTAINS
 
 
   SUBROUTINE ComputeDilutePairWeight &
-    ( HelmTable, Temperature, Density, SignedYL, Weight )
+    ( HelmTable, Temperature, Density, SignedYL, Weight, &
+      LogAClass, LA1Class, LA2Class )
 #if defined(WEAKLIB_OMP_OL)
     !$OMP DECLARE TARGET
 #elif defined(WEAKLIB_OACC)
@@ -1129,27 +1105,27 @@ CONTAINS
     TYPE(HelmTableType), INTENT(IN) :: HelmTable
     REAL(DP), INTENT(IN) :: Temperature, Density, SignedYL
     REAL(DP), INTENT(OUT) :: Weight(6)
-    REAL(DP) :: a, LogA, LA1, LA2, A0, nNet, R, eta, rN, rZ
+    REAL(DP), INTENT(OUT) :: LogAClass, LA1Class, LA2Class
+    REAL(DP) :: a, A0, nNet, R, eta, rN, rZ
     REAL(DP) :: wa, wa1, wa2, wb, wb1, wb2, aT, aTT
     REAL(DP) :: bT, bTT, bZ, bZZ, bTZ, h, u1, u2
 
-    Weight = 0.0_DP
+    Weight    = 0.0_DP
+    LogAClass = 0.0_DP
+    LA1Class  = 0.0_DP
+    LA2Class  = 0.0_DP
     a = HelmTable%lepton_mass/(HelmTable%ThermalConstant*Temperature)
     IF( a <= 12.0_DP ) RETURN
     CALL ComputeClassicalPairScales &
-           ( Temperature, HelmTable%lepton_mass, HelmTable%ThermalConstant, HelmTable%HbarC, LogA, LA1, LA2 )
-    A0 = EXP(LogA)
+           ( Temperature, HelmTable%lepton_mass, HelmTable%ThermalConstant, HelmTable%HbarC, &
+             LogAClass, LA1Class, LA2Class )
+    A0 = EXP(LogAClass)
     nNet = Density*SignedYL/rmu
-    eta = ABS(PairDegeneracyFromScale(nNet,A0,LogA))
+    eta = ABS(PairDegeneracyFromScale(nNet,A0,LogAClass))
     h = HYPOT(1.0_DP,eta)
     IF( a-h <= 12.0_DP ) RETURN
 
-    ! The maximum occupation is < exp(-12). Including the first Fermi
-    ! correction leaves an O(exp(-24)) dilute error at the inner edge.
-    ! z=log|n|. Store w,w_z,w_zz,w_T,w_TT,w_Tz.
     CALL SmoothTransition(a-12.0_DP,4.0_DP,wa,wa1,wa2)
-    ! A smooth even weight is essential at n=0. A weight depending on
-    ! |eta| would introduce a cusp into F and a spurious finite mu(0+).
     CALL SmoothTransition(a-h-12.0_DP,4.0_DP,wb,wb1,wb2)
     R = HYPOT(A0,nNet)
     rN = 0.0_DP
@@ -1164,9 +1140,9 @@ CONTAINS
     u2 = 1.0_DP/(h*h*h)
     bZ = -u1*rN
     bZZ = -u2*rN*rN-u1*rZ
-    bT = u1*rN*LA1-a/Temperature
-    bTT = aTT-(u2*rN*rN+u1*rZ)*LA1*LA1+u1*rN*LA2
-    bTZ = (u2*rN*rN+u1*rZ)*LA1
+    bT = u1*rN*LA1Class-a/Temperature
+    bTT = aTT-(u2*rN*rN+u1*rZ)*LA1Class*LA1Class+u1*rN*LA2Class
+    bTZ = (u2*rN*rN+u1*rZ)*LA1Class
     Weight(1) = wa*wb
     Weight(2) = wa*wb1*bZ
     Weight(3) = wa*(wb2*bZ*bZ+wb1*bZZ)
@@ -1176,6 +1152,47 @@ CONTAINS
     Weight(6) = wa1*aT*wb1*bZ+wa*(wb2*bT*bZ+wb1*bTZ)
 
   END SUBROUTINE ComputeDilutePairWeight
+
+  SUBROUTINE ComputePairJoinWeight &
+    ( HelmTable, din, nNet, A0, LA1, LA2, Eta, Weight )
+#if defined(WEAKLIB_OMP_OL)
+    !$OMP DECLARE TARGET
+#elif defined(WEAKLIB_OACC)
+    !$ACC ROUTINE SEQ
+#endif
+    TYPE(HelmTableType), INTENT(IN) :: HelmTable
+    REAL(DP), INTENT(IN)  :: din, nNet, A0, LA1, LA2, Eta
+    REAL(DP), INTENT(OUT) :: Weight(6)
+    REAL(DP) :: R, rN, rZ
+    REAL(DP) :: wa, wa1, wa2, wd, wd1, wd2
+    REAL(DP) :: waZ, waZZ, waT, waTT, waTZ
+
+    R = HYPOT( A0, nNet )
+    IF( R <= 0.0_DP .OR. nNet == 0.0_DP )THEN
+      Weight    = 0.0_DP
+      Weight(1) = -1.0_DP
+      RETURN
+    END IF
+
+    rN = ABS(nNet) / R
+    rZ = rN * (A0 / R)**2
+    CALL SmoothTransition( ABS(Eta) - PairSymmetricEtaMin, &
+      PairSymmetricEtaMax - PairSymmetricEtaMin, wa, wa1, wa2 )
+    waZ  = wa1 * rN
+    waZZ = wa2 * rN * rN + wa1 * rZ
+    waT  = -wa1 * rN * LA1
+    waTT = wa2 * (rN * LA1)**2 + wa1 * (rZ * LA1 * LA1 - rN * LA2)
+    waTZ = -(wa2 * rN * rN + wa1 * rZ) * LA1
+    CALL SmoothTransition( LOG(din / HelmTable % d(1)), &
+      LOG(HelmTable % d(2) / HelmTable % d(1)), wd, wd1, wd2 )
+    Weight(1) = wa * wd
+    Weight(2) = waZ * wd + wa * wd1
+    Weight(3) = waZZ * wd + 2.0_DP * waZ * wd1 + wa * wd2
+    Weight(4) = waT * wd
+    Weight(5) = waTT * wd
+    Weight(6) = waTZ * wd + waT * wd1
+
+  END SUBROUTINE ComputePairJoinWeight
 
   SUBROUTINE BlendLeptonFreeEnergy &
     ( nNet, Weight, Reference, Potential )
@@ -1229,104 +1246,5 @@ CONTAINS
     W1 = 30.0_DP*u*u*(1.0_DP-u)**2/Width
     W2 = 60.0_DP*u*(1.0_DP-u)*(1.0_DP-2.0_DP*u)/(Width*Width)
   END SUBROUTINE SmoothTransition
-
-
-  SUBROUTINE BlendPairSymmetricFreeEnergy &
-    (HelmTable,Temperature,Density,SignedYL,Eta,TablePotential)
-#if defined(WEAKLIB_OMP_OL)
-    !$OMP DECLARE TARGET
-#elif defined(WEAKLIB_OACC)
-    !$ACC ROUTINE SEQ
-#endif
-    TYPE(HelmTableType), INTENT(IN) :: HelmTable
-    REAL(DP), INTENT(IN) :: Temperature,Density,SignedYL,Eta
-    TYPE(LeptonFreeEnergyType), INTENT(INOUT) :: TablePotential
-    TYPE(LeptonFreeEnergyType) :: Analytic,Difference
-    TYPE(LeptonGasType) :: AnalyticState
-    INTEGER :: jT
-    REAL(DP) :: A0,LogA0,LA1,LA2,nNet,R,rN,rZ
-    REAL(DP) :: wa,wa1,wa2,wd,wd1,wd2,waZ,waZZ,waT,waTT,waTZ
-    REAL(DP) :: w,wZ,wZZ,wT,wTT,wTZ
-
-    CALL EvaluateFermiPairExtension &
-      (HelmTable,Temperature,Density,SignedYL,AnalyticState,Analytic)
-    CALL InterpolatePairScale &
-      (HelmTable%PairTemperature,HelmTable%lepton_mass,HelmTable%ThermalConstant,HelmTable%PairLogA0, &
-       HelmTable%PairDLogA0dT, HelmTable % PairD2LogA0dT2,Temperature,jT,A0,LogA0,LA1,LA2)
-    nNet = Density*SignedYL/rmu
-    R = HYPOT(A0,nNet)
-    IF( R <= 0.0_DP .OR. nNet == 0.0_DP )THEN
-      TablePotential = Analytic
-      RETURN
-    END IF
-
-    ! z=log|n|. Work with derivatives in z rather than 1/n**2.
-    ! rN=d|eta|/dz; rZ=d rN/dz. Both are bounded.
-    rN = ABS(nNet)/R
-    rZ = rN*(A0/R)**2
-    CALL SmoothTransition(ABS(Eta)-PairSymmetricEtaMin, &
-      PairSymmetricEtaMax-PairSymmetricEtaMin,wa,wa1,wa2)
-    waZ = wa1*rN
-    waZZ = wa2*rN*rN+wa1*rZ
-    waT = -wa1*rN*LA1
-    waTT = wa2*(rN*LA1)**2+wa1*(rZ*LA1*LA1-rN*LA2)
-    waTZ = -(wa2*rN*rN+wa1*rZ)*LA1
-    CALL SmoothTransition(LOG(Density*ABS(SignedYL)*HelmTable%DensityScale/HelmTable%d(1)), &
-      LOG(HelmTable%d(2)/HelmTable%d(1)),wd,wd1,wd2)
-    w = wa*wd
-    wZ = waZ*wd+wa*wd1
-    wZZ = waZZ*wd+2.0_DP*waZ*wd1+wa*wd2
-    wT = waT*wd
-    wTT = waTT*wd
-    wTZ = waTZ*wd+waT*wd1
-
-    Difference%F = TablePotential%F-Analytic%F
-    Difference%FT = TablePotential%FT-Analytic%FT
-    Difference%FTT = TablePotential%FTT-Analytic%FTT
-    Difference%Fn = TablePotential%Fn-Analytic%Fn
-    Difference%nFTn = TablePotential%nFTn-Analytic%nFTn
-    Difference%nnFnn = TablePotential%nnFnn-Analytic%nnFnn
-    ! Differentiate F=Fa+w*(Ft-Fa), including every weight derivative.
-    TablePotential%F = Analytic%F+w*Difference%F
-    TablePotential%FT = Analytic%FT+w*Difference%FT+wT*Difference%F
-    TablePotential%FTT = Analytic%FTT+w*Difference%FTT &
-      +2.0_DP*wT*Difference%FT+wTT*Difference%F
-    TablePotential%Fn = Analytic%Fn+w*Difference%Fn+(wZ/nNet)*Difference%F
-    TablePotential%nFTn = Analytic%nFTn+w*Difference%nFTn &
-      +wZ*Difference%FT+wT*(nNet*Difference%Fn)+wTZ*Difference%F
-    TablePotential%nnFnn = Analytic%nnFnn+w*Difference%nnFnn &
-      +2.0_DP*wZ*(nNet*Difference%Fn)+(wZZ-wZ)*Difference%F
-  END SUBROUTINE BlendPairSymmetricFreeEnergy
-
-  ! biquintic hermite polynomial FUNCTION
-  REAL(DP) FUNCTION h5(fi,w0t,w1t,w2t,w0mt,w1mt,w2mt,w0d,w1d,w2d,w0md,w1md,w2md)
-#if defined(WEAKLIB_OMP_OL)
-    !$OMP DECLARE TARGET
-#elif defined(WEAKLIB_OACC)
-    !$ACC ROUTINE SEQ
-#endif
-    REAL(DP), INTENT(IN) :: fi(36)
-    REAL(DP), INTENT(IN) :: w0t,w1t,w2t,w0mt,w1mt,w2mt,w0d,w1d,w2d,w0md,w1md,w2md
-
-    h5 =  fi(1)  *w0d*w0t   + fi(2)  *w0md*w0t &
-    + fi(3)  *w0d*w0mt  + fi(4)  *w0md*w0mt &
-    + fi(5)  *w0d*w1t   + fi(6)  *w0md*w1t &
-    + fi(7)  *w0d*w1mt  + fi(8)  *w0md*w1mt &
-    + fi(9)  *w0d*w2t   + fi(10) *w0md*w2t &
-    + fi(11) *w0d*w2mt  + fi(12) *w0md*w2mt &
-    + fi(13) *w1d*w0t   + fi(14) *w1md*w0t &
-    + fi(15) *w1d*w0mt  + fi(16) *w1md*w0mt &
-    + fi(17) *w2d*w0t   + fi(18) *w2md*w0t &
-    + fi(19) *w2d*w0mt  + fi(20) *w2md*w0mt &
-    + fi(21) *w1d*w1t   + fi(22) *w1md*w1t &
-    + fi(23) *w1d*w1mt  + fi(24) *w1md*w1mt &
-    + fi(25) *w2d*w1t   + fi(26) *w2md*w1t &
-    + fi(27) *w2d*w1mt  + fi(28) *w2md*w1mt &
-    + fi(29) *w1d*w2t   + fi(30) *w1md*w2t &
-    + fi(31) *w1d*w2mt  + fi(32) *w1md*w2mt &
-    + fi(33) *w2d*w2t   + fi(34) *w2md*w2t &
-    + fi(35) *w2d*w2mt  + fi(36) *w2md*w2mt
-
-  END FUNCTION h5
 
 END MODULE wlLeptonPhotonGasEOS
