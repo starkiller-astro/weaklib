@@ -910,7 +910,7 @@ CONTAINS
   END SUBROUTINE F012z_Row_Fukushima
 
 
-  PURE SUBROUTINE F012z_Pair_Row_Fukushima( n, y1, y2, xi, dF0, dF1, dF2 )
+  PURE SUBROUTINE F012z_Pair_Row_Fukushima( n, y1, y2, xi, dF0, dF1, dF2, ExNegAbsXi_Option )
 #if defined(WEAKLIB_OMP_OL)
     !$OMP DECLARE TARGET
 #elif defined(WEAKLIB_OACC)
@@ -919,11 +919,14 @@ CONTAINS
     ! Evaluates dF_k(i) = F_k(y2(i)) - F_k(y1(i)) for i = 1..n in one batched call,
     ! sharing a single EXP per angular node via exp(-|xi|) <= 1 whenever y1(i) and
     ! y2(i) share sign with |y| > 2 (zero overflow risk for all xi = y2 - y1).
+    ! When ExNegAbsXi_Option is supplied by the caller, reuses exp(-|xi|) directly.
     INTEGER,  INTENT(IN)  :: n
     REAL(DP), INTENT(IN)  :: y1(n), y2(n), xi
     REAL(DP), INTENT(OUT) :: dF0(n), dF1(n), dF2(n)
+    REAL(DP), INTENT(IN), OPTIONAL :: ExNegAbsXi_Option
 
-    INTEGER, PARAMETER :: nPairBufMax = 64
+    INTEGER,  PARAMETER :: nPairBufMax = 64
+    REAL(DP), PARAMETER :: SingleSideDominanceGap = 42.0_DP ! 2*exp(-42) ~ 1.15e-18 < 0.01 ULP of F_k(0) >= ln(2)
     REAL(DP) :: y1Min, y1Max, y2Min, y2Max, ex_mabsxi, ex1, ex2, t1, t2
     REAL(DP) :: n0, d0, n1, d1, n2, d2, d01, inv_d, f0a, f1a, f2a, f0b, f1b, f2b
     REAL(DP) :: y1i, y2i, y1sq, y2sq
@@ -957,7 +960,11 @@ CONTAINS
     ! Fast path 0b: Both y1 and y2 strictly in pure Boltzmann tail (<= -38):
     ! F_0(y) = F_1(y) = exp(y), F_2(y) = 2*exp(y) to < 0.5 ULP; zero polynomials.
     IF( y1Max <= FD_BoltzmannCut .AND. y2Max <= FD_BoltzmannCut )THEN
-      ex_mabsxi = MERGE( EXP( -ABS( xi ) ), 0.0_DP, ABS( xi ) <= 745.0_DP )
+      IF( PRESENT( ExNegAbsXi_Option ) )THEN
+        ex_mabsxi = ExNegAbsXi_Option
+      ELSE
+        ex_mabsxi = MERGE( EXP( -ABS( xi ) ), 0.0_DP, ABS( xi ) <= 745.0_DP )
+      END IF
       IF( xi >= 0.0_DP )THEN
         DO i = 1, n
           y2i    = y2(i)
@@ -980,14 +987,21 @@ CONTAINS
       RETURN
     END IF
 
-    ex_mabsxi = MERGE( EXP( -ABS( xi ) ), 0.0_DP, ABS( xi ) <= 745.0_DP )
-
     ! Fast path 1: Both y1 and y2 strictly negative (< -2) with n <= nPairBufMax.
     ! Precomputes the single dominant EXP per node into f0a_v(1:n) so all subsequent
     ! Horner loops vectorize cleanly, uses single-side bypass when |xi| >= 40
     ! (exp(-40) = 4.25e-18 < 0.04 ULP of dominant side), and selects exact
     ! degree-4 (<= -12), degree-6 (<= -6), or degree-10 (< -2) polynomials.
     IF( y1Max < -2.0_DP .AND. y2Max < -2.0_DP .AND. n <= nPairBufMax )THEN
+      IF( ABS( xi ) < FD_LargeXiCut )THEN
+        IF( PRESENT( ExNegAbsXi_Option ) )THEN
+          ex_mabsxi = ExNegAbsXi_Option
+        ELSE
+          ex_mabsxi = EXP( -ABS( xi ) )
+        END IF
+      ELSE
+        ex_mabsxi = 0.0_DP
+      END IF
       IF( xi >= 0.0_DP )THEN
         IF( y2Min >= FD_UnderflowCut )THEN
           DO i = 1, n
@@ -1237,6 +1251,11 @@ CONTAINS
     ! Fast path 2a: Both y1 and y2 strictly in positive 4-term Dirichlet series (12 <= y < 46).
     IF( y1Min >= -FD_Series4Cut .AND. y2Min >= -FD_Series4Cut &
         .AND. y1Max < FD_DegenerateCut .AND. y2Max < FD_DegenerateCut )THEN
+      IF( PRESENT( ExNegAbsXi_Option ) )THEN
+        ex_mabsxi = ExNegAbsXi_Option
+      ELSE
+        ex_mabsxi = MERGE( EXP( -ABS( xi ) ), 0.0_DP, ABS( xi ) <= 745.0_DP )
+      END IF
 #if !defined(WEAKLIB_OMP_OL) && !defined(WEAKLIB_OACC)
       !$OMP SIMD PRIVATE(y1i, y2i, y1sq, y2sq, ex1, ex2, f0a, f1a, f2a, f0b, f1b, f2b)
 #endif
@@ -1265,6 +1284,11 @@ CONTAINS
 
     ! Fast path 2: Both y1 and y2 strictly positive (> 2): shared EXP + division-free polynomials.
     IF( y1Min > 2.0_DP .AND. y2Min > 2.0_DP )THEN
+      IF( PRESENT( ExNegAbsXi_Option ) )THEN
+        ex_mabsxi = ExNegAbsXi_Option
+      ELSE
+        ex_mabsxi = MERGE( EXP( -ABS( xi ) ), 0.0_DP, ABS( xi ) <= 745.0_DP )
+      END IF
       DO i = 1, n
         y1i = y1(i)
         y2i = y2(i)
@@ -1310,11 +1334,13 @@ CONTAINS
     END IF
 
     ! Fast path 3: Any remaining row (mixed signs or straddling [-2, 2]):
-    ! skip F012z_Row_Fukushima on any side whose entire row underflows (< -745).
+    ! skip F012z_Row_Fukushima on any side that either underflows (< -745) or sits
+    ! at least SingleSideDominanceGap (42) below MIN(0, y_other_min), where
+    ! F_k(y_small) <= 2*exp(-42)*F_k(y_dom) < 0.01 ULP of F_k(y_dom).
     IF( n <= nPairBufMax )THEN
-      IF( y1Max < FD_UnderflowCut )THEN
+      IF( y1Max < FD_UnderflowCut .OR. y1Max <= MIN( 0.0_DP, y2Min ) - SingleSideDominanceGap )THEN
         CALL F012z_Row_Fukushima( n, y2, dF0, dF1, dF2 )
-      ELSE IF( y2Max < FD_UnderflowCut )THEN
+      ELSE IF( y2Max < FD_UnderflowCut .OR. y2Max <= MIN( 0.0_DP, y1Min ) - SingleSideDominanceGap )THEN
         CALL F012z_Row_Fukushima( n, y1, f0a_v(1:n), f1a_v(1:n), f2a_v(1:n) )
 #if !defined(WEAKLIB_OMP_OL) && !defined(WEAKLIB_OACC)
         !$OMP SIMD

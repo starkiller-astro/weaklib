@@ -18,9 +18,29 @@ MODULE wlPolylogModule
   ! 25 terms is more than enough to reach machine precision (1e-16) for |y| < ln(2)
   INTEGER, PARAMETER :: N_POLY = 8
 
-  REAL(DP), SAVE :: a_poly(0:N_POLY)
-  REAL(DP), SAVE :: c_poly(0:N_POLY)
-  LOGICAL, SAVE  :: is_initialized = .FALSE.
+  ! Exact Bernoulli expansion coefficients a_j = B_j/(j+1)! and c_j = C_3(j)/(j+1)!
+  ! (Bollig 2018 Eqs. 8.9-8.12) stored as compile-time PARAMETER constants so
+  ! Fermi_Dirac_Integrals is race-free and GPU-safe without runtime initialization.
+  REAL(DP), PARAMETER :: a_poly(0:N_POLY) = [ &
+     1.0_DP, &
+    -1.0_DP / 4.0_DP, &
+     1.0_DP / 36.0_DP, &
+     0.0_DP, &
+    -1.0_DP / 3600.0_DP, &
+     0.0_DP, &
+     1.0_DP / 211680.0_DP, &
+     0.0_DP, &
+    -1.0_DP / 10886400.0_DP ]
+  REAL(DP), PARAMETER :: c_poly(0:N_POLY) = [ &
+     1.0_DP, &
+    -3.0_DP / 8.0_DP, &
+     17.0_DP / 216.0_DP, &
+    -5.0_DP / 576.0_DP, &
+     7.0_DP / 54000.0_DP, &
+     7.0_DP / 86400.0_DP, &
+    -19.0_DP / 5556600.0_DP, &
+    -1.0_DP / 752640.0_DP, &
+     11.0_DP / 127008000.0_DP ]
 
   INTEGER, PARAMETER :: POLY_BACKEND_BOLLIG = 1
   INTEGER, SAVE :: poly_backend = POLY_BACKEND_BOLLIG
@@ -38,44 +58,14 @@ CONTAINS
   ! series expansions of S_2(x) and S_3(x) based on Bernoulli numbers.
   ! (Eqs. 8.9 - 8.12 of the thesis).
   !------------------------------------------------------------------------------
-  SUBROUTINE Init_Polylogarithms()
-    INTEGER :: j, k
-    REAL(DP) :: B(0:N_POLY)
-    REAL(DP) :: C3_val
-    REAL(DP) :: fact, binom
-
-    IF (is_initialized) RETURN
-
-    ! Calculate Bernoulli numbers B_j using the recursive formula (Eq 8.12)
-    B(0) = 1.0_DP
-    DO j = 1, N_POLY
-      B(j) = 0.0_DP
-      DO k = 0, j - 1
-        binom = factorial(j) / (factorial(k) * factorial(j - k))
-        B(j) = B(j) + binom * B(k) / REAL(j - k + 1, DP)
-      END DO
-      B(j) = -B(j)
-    END DO
-
-    ! Calculate coefficients a_j and c_j
-    DO j = 0, N_POLY
-      fact = factorial(j + 1)
-
-      ! a_j = B_j / (j+1)!
-      a_poly(j) = B(j) / fact
-
-      ! C_3(j) coefficients from Eq 8.11
-      C3_val = 0.0_DP
-      DO k = 0, j
-        binom = factorial(j) / (factorial(k) * factorial(j - k))
-        C3_val = C3_val + binom * B(j - k) * B(k) / REAL(k + 1, DP)
-      END DO
-
-      ! c_j = C_3(j) / (j+1)!
-      c_poly(j) = C3_val / fact
-    END DO
-
-    is_initialized = .TRUE.
+  PURE SUBROUTINE Init_Polylogarithms()
+#if defined(WEAKLIB_OMP_OL)
+    !$OMP DECLARE TARGET
+#elif defined(WEAKLIB_OACC)
+    !$ACC ROUTINE SEQ
+#endif
+    ! Coefficients a_poly and c_poly are compile-time PARAMETER constants;
+    ! retained as a pure GPU-safe no-op for caller compatibility.
   END SUBROUTINE Init_Polylogarithms
 
 
@@ -92,6 +82,11 @@ CONTAINS
   ! and handles limiting cases / inversions natively (Eq 8.5).
   !------------------------------------------------------------------------------
 PURE SUBROUTINE Fermi_Dirac_Integrals( z, F0, F1, F2 )
+#if defined(WEAKLIB_OMP_OL)
+    !$OMP DECLARE TARGET
+#elif defined(WEAKLIB_OACC)
+    !$ACC ROUTINE SEQ
+#endif
     REAL(DP), INTENT(IN)  :: z
     REAL(DP), INTENT(OUT) :: F0, F1, F2
 
@@ -136,6 +131,11 @@ PURE SUBROUTINE Fermi_Dirac_Integrals( z, F0, F1, F2 )
   ! S_1(x) = -ln(1-x)
   !------------------------------------------------------------------------------
   PURE FUNCTION calc_S1(x) RESULT(res)
+#if defined(WEAKLIB_OMP_OL)
+    !$OMP DECLARE TARGET
+#elif defined(WEAKLIB_OACC)
+    !$ACC ROUTINE SEQ
+#endif
     REAL(DP), INTENT(IN) :: x
     REAL(DP) :: res
     REAL(DP) :: abs_x
@@ -159,6 +159,11 @@ PURE SUBROUTINE Fermi_Dirac_Integrals( z, F0, F1, F2 )
   ! of y = S_1(x) using Horner's method. (Eqs 8.9 and 8.10)
   !------------------------------------------------------------------------------
   PURE SUBROUTINE eval_S2_S3(y, S2, S3)
+#if defined(WEAKLIB_OMP_OL)
+    !$OMP DECLARE TARGET
+#elif defined(WEAKLIB_OACC)
+    !$ACC ROUTINE SEQ
+#endif
     REAL(DP), INTENT(IN)  :: y
     REAL(DP), INTENT(OUT) :: S2, S3
     INTEGER :: j
@@ -180,6 +185,11 @@ PURE SUBROUTINE Fermi_Dirac_Integrals( z, F0, F1, F2 )
 
 
   PURE SUBROUTINE fd_transition_stable(z, F0, F1, F2)
+#if defined(WEAKLIB_OMP_OL)
+    !$OMP DECLARE TARGET
+#elif defined(WEAKLIB_OACC)
+    !$ACC ROUTINE SEQ
+#endif
     REAL(DP), INTENT(IN)  :: z
     REAL(DP), INTENT(OUT) :: F0, F1, F2
     REAL(DP) :: x, y, S2, S3
@@ -213,6 +223,11 @@ PURE SUBROUTINE Fermi_Dirac_Integrals( z, F0, F1, F2 )
   ! Simple factorial helper for the initialization routine
   !------------------------------------------------------------------------------
   PURE FUNCTION factorial(n) RESULT(res)
+#if defined(WEAKLIB_OMP_OL)
+    !$OMP DECLARE TARGET
+#elif defined(WEAKLIB_OACC)
+    !$ACC ROUTINE SEQ
+#endif
     INTEGER, INTENT(IN) :: n
     REAL(DP) :: res
     INTEGER :: i

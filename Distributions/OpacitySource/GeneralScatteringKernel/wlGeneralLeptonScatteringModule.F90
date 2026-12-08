@@ -225,6 +225,7 @@ MODULE wlGeneralLeptonScatteringModule
   PUBLIC :: SelectLambdaFromProcessIndex
   PUBLIC :: Compute_Is_Integrals, Compute_Is_Integrals_Pre
   PUBLIC :: Compute_Is_Integrals_Row, Compute_Is_Integrals_Pair_Row, Compute_Is_Integrals_IMD_Row
+  PUBLIC :: Compute_LFE_LFC_Pair_Contract, Compute_IMD_Row_Contract
   PUBLIC :: Eval_f_gamma, LeptonBalanceSeriesThreshold
   PUBLIC :: A1_f
   PUBLIC :: B1_f
@@ -613,7 +614,7 @@ CONTAINS
       lam2 = lam2_LFC
       lam3 = lam3_LFC
 
-    ! IMD and its charge conjugate, with the electron-flavor leg at E1.
+    ! IMD and its charge conjugate, with the electron-flavor neutrino/antineutrino at E1.
     CASE(33)  ! nu_bar_e(E1) + e- + nu_mu(E3) -> mu-
       lam1 = lam1_LFC
       lam2 = lam2_LFC
@@ -2492,6 +2493,422 @@ CONTAINS
       I2w(iTh) = ( I2m - I2p ) * wTh
     END DO
   END SUBROUTINE Compute_Is_Integrals_IMD_Row
+
+
+  SUBROUTINE Compute_LFE_LFC_Pair_Contract &
+    ( nPack, nStride, Em1_pack, Em2_pack, ABC_LFE_W, ABC_LFC_W, y1Min, &
+      InvT, T, T2, T3, eta1, etap1, eta2, etap2, xi, IsSmallXi, fg1, fg2, ExNegAbsXi, R1a, R2a )
+#if defined(WEAKLIB_OMP_OL)
+    !$OMP DECLARE TARGET
+#elif defined(WEAKLIB_OACC)
+    !$ACC ROUTINE SEQ
+#endif
+    ! Non-Boltzmann fused LFE/LFC angular contraction over pre-packed active nodes
+    ! 1:nPack with quadrature weights baked into ABC_LFE_W/ABC_LFC_W.
+    ! Reuses caller-computed y1Min and ExNegAbsXi = exp(-|xi|) and eliminates
+    ! intermediate I0w/I1w/I2w stack arrays.
+    INTEGER,  INTENT(IN)  :: nPack, nStride
+    REAL(DP), INTENT(IN)  :: Em1_pack(nStride), Em2_pack(nStride)
+    REAL(DP), INTENT(IN)  :: ABC_LFE_W(nStride, 3), ABC_LFC_W(nStride, 3)
+    REAL(DP), INTENT(IN)  :: y1Min, InvT, T, T2, T3, eta1, etap1, eta2, etap2, xi, fg1, fg2, ExNegAbsXi
+    LOGICAL,  INTENT(IN)  :: IsSmallXi
+    REAL(DP), INTENT(OUT) :: R1a, R2a
+
+    INTEGER,  PARAMETER :: nRowMax = 64
+    REAL(DP), PARAMETER :: RelUnderflowGap = 60.0_DP
+    INTEGER  :: k, nAct, idx
+    INTEGER  :: ActIdx(nRowMax)
+    REAL(DP) :: y1, y2, z1, z2, ex1, ex2, MaxEta, zCut, I0v, I1v, I2v, dF0, dF1, dF2
+    REAL(DP) :: y1_v(nRowMax), y2_v(nRowMax), z1_v(nRowMax), z2_v(nRowMax)
+    REAL(DP) :: dF0_v(nRowMax), dF1_v(nRowMax), dF2_v(nRowMax)
+    REAL(DP) :: s0, s1, s2, a0, a1, a2, Tfg1, Tfg2
+#if WEAKLIB_FD_INTEGRALS_METHOD != 3
+    REAL(DP) :: F0_1, F1_1, F2_1, F0_2, F1_2, F2_2
+#endif
+
+    R1a    = 0.0_DP
+    R2a    = 0.0_DP
+    MaxEta = MAX( eta1, etap1 )
+
+#if WEAKLIB_FD_INTEGRALS_METHOD == 3
+    IF( nPack <= nRowMax .AND. .NOT. IsSmallXi )THEN
+      zCut = MAX( -745.0_DP, MIN( 0.0_DP, MaxEta - y1Min ) - RelUnderflowGap )
+      nAct = 0
+      DO k = 1, nPack
+        y1 = Em1_pack(k) * InvT
+        IF( MaxEta - y1 < zCut ) CYCLE
+        nAct         = nAct + 1
+        ActIdx(nAct) = k
+        y1_v(nAct)   = y1
+        y2_v(nAct)   = Em2_pack(k) * InvT
+        z1_v(nAct)   = eta1  - y1
+        z2_v(nAct)   = etap1 - y1
+      END DO
+      IF( nAct == 0 ) RETURN
+
+      CALL F012z_Pair_Row_Fukushima &
+        ( nAct, z1_v(1:nAct), z2_v(1:nAct), xi, dF0_v(1:nAct), dF1_v(1:nAct), dF2_v(1:nAct), &
+          ExNegAbsXi_Option=ExNegAbsXi )
+
+      IF( ABS( xi ) < 0.5_DP )THEN
+        Tfg1 =  T * fg1
+        Tfg2 = -T * fg2
+        DO k = 1, nAct
+          idx = ActIdx(k)
+          y1  = y1_v(k)
+          y2  = y2_v(k)
+          IF( z1_v(k) <= -40.0_DP .AND. z2_v(k) <= -40.0_DP )THEN
+            IF( fg1 /= 0.0_DP .AND. z1_v(k) >= -745.0_DP )THEN
+              ex1 = EXP( z1_v(k) )
+              R1a = R1a + ex1 * ( ABC_LFE_W(idx, 1) * ( T3 * ( 2.0_DP + y1 * ( 2.0_DP + y1 ) ) ) &
+                                + ABC_LFE_W(idx, 2) * ( T2 * ( 1.0_DP + y1 ) ) &
+                                + ABC_LFE_W(idx, 3) * T )
+            END IF
+            IF( fg2 /= 0.0_DP .AND. z2_v(k) >= -745.0_DP )THEN
+              ex2 = EXP( z2_v(k) )
+              R2a = R2a + ex2 * ( ABC_LFC_W(idx, 1) * ( T3 * ( 2.0_DP + y2 * ( 2.0_DP + y2 ) ) ) &
+                                + ABC_LFC_W(idx, 2) * ( T2 * ( 1.0_DP + y2 ) ) &
+                                + ABC_LFC_W(idx, 3) * T )
+            END IF
+          ELSE
+            dF0 = dF0_v(k)
+            dF1 = dF1_v(k)
+            dF2 = dF2_v(k)
+            IF( fg1 /= 0.0_DP )THEN
+              a0  = dF0
+              a1  = dF1 + y1 * dF0
+              a2  = dF2 + y1 * ( 2.0_DP * dF1 + y1 * dF0 )
+              R1a = R1a + Tfg1 * ( ABC_LFE_W(idx, 1) * ( T2 * a2 ) &
+                                 + ABC_LFE_W(idx, 2) * ( T  * a1 ) &
+                                 + ABC_LFE_W(idx, 3) * a0 )
+            END IF
+            IF( fg2 /= 0.0_DP )THEN
+              a0  = dF0
+              a1  = dF1 + y2 * dF0
+              a2  = dF2 + y2 * ( 2.0_DP * dF1 + y2 * dF0 )
+              R2a = R2a + Tfg2 * ( ABC_LFC_W(idx, 1) * ( T2 * a2 ) &
+                                 + ABC_LFC_W(idx, 2) * ( T  * a1 ) &
+                                 + ABC_LFC_W(idx, 3) * a0 )
+            END IF
+          END IF
+        END DO
+        RETURN
+      END IF
+
+      IF( fg1 /= 0.0_DP )THEN
+        s0 = 0.0_DP; s1 = 0.0_DP; s2 = 0.0_DP
+        IF( nAct == nPack )THEN
+#if !defined(WEAKLIB_OMP_OL) && !defined(WEAKLIB_OACC)
+          !$OMP SIMD PRIVATE(y1, dF0, dF1, dF2) REDUCTION(+:s0,s1,s2)
+#endif
+          DO k = 1, nPack
+            y1  = y1_v(k)
+            dF0 = dF0_v(k)
+            dF1 = dF1_v(k)
+            dF2 = dF2_v(k)
+            s2  = s2 + ABC_LFE_W(k, 1) * ( dF2 + y1 * ( 2.0_DP * dF1 + y1 * dF0 ) )
+            s1  = s1 + ABC_LFE_W(k, 2) * ( dF1 + y1 * dF0 )
+            s0  = s0 + ABC_LFE_W(k, 3) * dF0
+          END DO
+        ELSE
+          DO k = 1, nAct
+            idx = ActIdx(k)
+            y1  = y1_v(k)
+            dF0 = dF0_v(k)
+            dF1 = dF1_v(k)
+            dF2 = dF2_v(k)
+            s2  = s2 + ABC_LFE_W(idx, 1) * ( dF2 + y1 * ( 2.0_DP * dF1 + y1 * dF0 ) )
+            s1  = s1 + ABC_LFE_W(idx, 2) * ( dF1 + y1 * dF0 )
+            s0  = s0 + ABC_LFE_W(idx, 3) * dF0
+          END DO
+        END IF
+        R1a = ( T * fg1 ) * ( T2 * s2 + T * s1 + s0 )
+      END IF
+
+      IF( fg2 /= 0.0_DP )THEN
+        s0 = 0.0_DP; s1 = 0.0_DP; s2 = 0.0_DP
+        IF( nAct == nPack )THEN
+#if !defined(WEAKLIB_OMP_OL) && !defined(WEAKLIB_OACC)
+          !$OMP SIMD PRIVATE(y2, dF0, dF1, dF2) REDUCTION(+:s0,s1,s2)
+#endif
+          DO k = 1, nPack
+            y2  = y2_v(k)
+            dF0 = dF0_v(k)
+            dF1 = dF1_v(k)
+            dF2 = dF2_v(k)
+            s2  = s2 + ABC_LFC_W(k, 1) * ( dF2 + y2 * ( 2.0_DP * dF1 + y2 * dF0 ) )
+            s1  = s1 + ABC_LFC_W(k, 2) * ( dF1 + y2 * dF0 )
+            s0  = s0 + ABC_LFC_W(k, 3) * dF0
+          END DO
+        ELSE
+          DO k = 1, nAct
+            idx = ActIdx(k)
+            y2  = y2_v(k)
+            dF0 = dF0_v(k)
+            dF1 = dF1_v(k)
+            dF2 = dF2_v(k)
+            s2  = s2 + ABC_LFC_W(idx, 1) * ( dF2 + y2 * ( 2.0_DP * dF1 + y2 * dF0 ) )
+            s1  = s1 + ABC_LFC_W(idx, 2) * ( dF1 + y2 * dF0 )
+            s0  = s0 + ABC_LFC_W(idx, 3) * dF0
+          END DO
+        END IF
+        R2a = ( -T * fg2 ) * ( T2 * s2 + T * s1 + s0 )
+      END IF
+      RETURN
+    END IF
+#endif
+
+    Tfg1 =  T * fg1
+    Tfg2 = -T * fg2
+    DO k = 1, nPack
+      y1 = Em1_pack(k) * InvT
+      y2 = Em2_pack(k) * InvT
+      z1 = eta1  - y1
+      z2 = etap1 - y1
+      IF( MAX( z1, z2 ) < -745.0_DP ) CYCLE
+      IF( z1 <= -40.0_DP .AND. z2 <= -40.0_DP )THEN
+        IF( ( IsSmallXi .OR. fg1 /= 0.0_DP ) .AND. z1 >= -745.0_DP )THEN
+          ex1 = EXP( z1 )
+          R1a = R1a + ex1 * ( ABC_LFE_W(k, 1) * ( T3 * ( 2.0_DP + y1 * ( 2.0_DP + y1 ) ) ) &
+                            + ABC_LFE_W(k, 2) * ( T2 * ( 1.0_DP + y1 ) ) &
+                            + ABC_LFE_W(k, 3) * T )
+        END IF
+        IF( ( IsSmallXi .OR. fg2 /= 0.0_DP ) .AND. z2 >= -745.0_DP )THEN
+          ex2 = EXP( z2 )
+          R2a = R2a + ex2 * ( ABC_LFC_W(k, 1) * ( T3 * ( 2.0_DP + y2 * ( 2.0_DP + y2 ) ) ) &
+                            + ABC_LFC_W(k, 2) * ( T2 * ( 1.0_DP + y2 ) ) &
+                            + ABC_LFC_W(k, 3) * T )
+        END IF
+        CYCLE
+      END IF
+      IF( IsSmallXi )THEN
+        CALL Compute_Is_Integrals_Pre( y1, T, T2, T3, eta1, etap1,  xi, .TRUE., 0.0_DP, I0v, I1v, I2v )
+        R1a = R1a + ABC_LFE_W(k, 1) * I2v + ABC_LFE_W(k, 2) * I1v + ABC_LFE_W(k, 3) * I0v
+        CALL Compute_Is_Integrals_Pre( y2, T, T2, T3, eta2, etap2, -xi, .TRUE., 0.0_DP, I0v, I1v, I2v )
+        R2a = R2a + ABC_LFC_W(k, 1) * I2v + ABC_LFC_W(k, 2) * I1v + ABC_LFC_W(k, 3) * I0v
+      ELSE
+#if WEAKLIB_FD_INTEGRALS_METHOD == 1
+        IF( .NOT. GauLegInitialized )THEN
+          CALL gauleg( -1.0_DP, 1.0_DP, xa_FI, wa_FI, nGL_FI )
+          GauLegInitialized = .TRUE.
+        END IF
+        F0_1 = FI0( z1 ); F1_1 = Num_Fn( 1, z1, xa_FI, wa_FI, nGL_FI ); F2_1 = Num_Fn( 2, z1, xa_FI, wa_FI, nGL_FI )
+        F0_2 = FI0( z2 ); F1_2 = Num_Fn( 1, z2, xa_FI, wa_FI, nGL_FI ); F2_2 = Num_Fn( 2, z2, xa_FI, wa_FI, nGL_FI )
+        dF0 = F0_2 - F0_1; dF1 = F1_2 - F1_1; dF2 = F2_2 - F2_1
+#elif WEAKLIB_FD_INTEGRALS_METHOD == 2
+        CALL Init_Polylogarithms()
+        CALL Fermi_Dirac_Integrals( z1, F0_1, F1_1, F2_1 )
+        CALL Fermi_Dirac_Integrals( z2, F0_2, F1_2, F2_2 )
+        dF0 = F0_2 - F0_1; dF1 = F1_2 - F1_1; dF2 = F2_2 - F2_1
+#elif WEAKLIB_FD_INTEGRALS_METHOD == 3
+        CALL F012z_Pair_Fukushima( z1, z2, dF0, dF1, dF2 )
+#endif
+        IF( fg1 /= 0.0_DP )THEN
+          R1a = R1a + Tfg1 * ( ABC_LFE_W(k, 1) * ( T2 * ( dF2 + y1 * ( 2.0_DP * dF1 + y1 * dF0 ) ) ) &
+                             + ABC_LFE_W(k, 2) * ( T  * ( dF1 + y1 * dF0 ) ) &
+                             + ABC_LFE_W(k, 3) * dF0 )
+        END IF
+        IF( fg2 /= 0.0_DP )THEN
+          R2a = R2a + Tfg2 * ( ABC_LFC_W(k, 1) * ( T2 * ( dF2 + y2 * ( 2.0_DP * dF1 + y2 * dF0 ) ) ) &
+                             + ABC_LFC_W(k, 2) * ( T  * ( dF1 + y2 * dF0 ) ) &
+                             + ABC_LFC_W(k, 3) * dF0 )
+        END IF
+      END IF
+    END DO
+  END SUBROUTINE Compute_LFE_LFC_Pair_Contract
+
+
+  SUBROUTINE Compute_IMD_Row_Contract &
+    ( nPack, nStride, Em_pack, Ep_pack, ABC_IMD_W, NeedTrans, ymMin, &
+      InvT, T, T2, T3, eta, eta_prime, xi, IsSmallXi, fg, ExNegAbsXi, R1a, R2a )
+#if defined(WEAKLIB_OMP_OL)
+    !$OMP DECLARE TARGET
+#elif defined(WEAKLIB_OACC)
+    !$ACC ROUTINE SEQ
+#endif
+    ! Non-Boltzmann fused IMD angular contraction over pre-packed active nodes
+    ! 1:nPack with quadrature weights baked into ABC_IMD_W(1:nPack, 1:3, 1:2).
+    ! Reuses caller-computed ymMin and ExNegAbsXi = exp(-|xi|) and eliminates
+    ! dead-angle loops and intermediate I0w/I1w/I2w stack arrays.
+    INTEGER,  INTENT(IN)  :: nPack, nStride
+    REAL(DP), INTENT(IN)  :: Em_pack(nStride), Ep_pack(nStride), ABC_IMD_W(nStride, 3, 2)
+    LOGICAL,  INTENT(IN)  :: NeedTrans, IsSmallXi
+    REAL(DP), INTENT(IN)  :: ymMin, InvT, T, T2, T3, eta, eta_prime, xi, fg, ExNegAbsXi
+    REAL(DP), INTENT(OUT) :: R1a, R2a
+
+    INTEGER,  PARAMETER :: nRowMax = 64
+    REAL(DP), PARAMETER :: RelUnderflowGap = 60.0_DP
+    INTEGER  :: k, nAct, nActP, idx
+    INTEGER  :: ActIdx(nRowMax), ActPIdx(nRowMax)
+    REAL(DP) :: ym, yp, MaxEta, zCut, ypMin, ex, Tfg, Tfg1, Tfg2, dF0i, dF1i, dF2i
+    REAL(DP) :: I0m, I1m, I2m, I0p, I1p, I2p, I0v, I1v, I2v
+    REAL(DP) :: ym_v(nRowMax), yp_v(nRowMax), z1_v(nRowMax), z2_v(nRowMax)
+    REAL(DP) :: dF0_v(nRowMax), dF1_v(nRowMax), dF2_v(nRowMax)
+    REAL(DP) :: I0m_v(nRowMax), I1m_v(nRowMax), I2m_v(nRowMax)
+
+    R1a    = 0.0_DP
+    R2a    = 0.0_DP
+    MaxEta = MAX( eta, eta_prime )
+
+#if WEAKLIB_FD_INTEGRALS_METHOD == 3
+    IF( nPack <= nRowMax .AND. .NOT. IsSmallXi )THEN
+      IF( fg == 0.0_DP ) RETURN
+
+      zCut = MAX( -745.0_DP, MIN( 0.0_DP, MaxEta - ymMin ) - RelUnderflowGap )
+      nAct = 0
+      DO k = 1, nPack
+        ym = Em_pack(k) * InvT
+        IF( MaxEta - ym < zCut ) CYCLE
+        nAct         = nAct + 1
+        ActIdx(nAct) = k
+        ym_v(nAct)   = ym
+        z1_v(nAct)   = eta       - ym
+        z2_v(nAct)   = eta_prime - ym
+      END DO
+      IF( nAct == 0 ) RETURN
+
+      Tfg  = T  * fg
+      Tfg1 = T2 * fg
+      Tfg2 = T3 * fg
+      CALL F012z_Pair_Row_Fukushima &
+        ( nAct, z1_v(1:nAct), z2_v(1:nAct), xi, dF0_v(1:nAct), dF1_v(1:nAct), dF2_v(1:nAct), &
+          ExNegAbsXi_Option=ExNegAbsXi )
+#if !defined(WEAKLIB_OMP_OL) && !defined(WEAKLIB_OACC)
+      !$OMP SIMD PRIVATE(ym, dF0i, dF1i, dF2i)
+#endif
+      DO k = 1, nAct
+        ym       = ym_v(k)
+        dF0i     = dF0_v(k)
+        dF1i     = dF1_v(k)
+        dF2i     = dF2_v(k)
+        I0m_v(k) = Tfg  * dF0i
+        I1m_v(k) = Tfg1 * ( dF1i + ym * dF0i )
+        I2m_v(k) = Tfg2 * ( dF2i + ym * ( 2.0_DP * dF1i + ym * dF0i ) )
+      END DO
+      IF( ABS( xi ) < 0.5_DP )THEN
+        DO k = 1, nAct
+          IF( z1_v(k) <= -40.0_DP .AND. z2_v(k) <= -40.0_DP )THEN
+            IF( z1_v(k) < -745.0_DP )THEN
+              I0m_v(k) = 0.0_DP
+              I1m_v(k) = 0.0_DP
+              I2m_v(k) = 0.0_DP
+            ELSE
+              ym       = ym_v(k)
+              ex       = EXP( z1_v(k) )
+              I0m_v(k) = T  * ex
+              I1m_v(k) = T2 * ( 1.0_DP + ym ) * ex
+              I2m_v(k) = T3 * ( 2.0_DP + ym * ( 2.0_DP + ym ) ) * ex
+            END IF
+          END IF
+        END DO
+      END IF
+
+      nActP = 0
+      ypMin = HUGE( 1.0_DP )
+      DO k = 1, nAct
+        idx = ActIdx(k)
+        yp  = Ep_pack(idx) * InvT
+        IF( MaxEta - yp < MAX( -745.0_DP, MIN( 0.0_DP, MaxEta - ym_v(k) ) - RelUnderflowGap ) ) CYCLE
+        nActP          = nActP + 1
+        ActPIdx(nActP) = k
+        yp_v(nActP)    = yp
+        IF( yp < ypMin ) ypMin = yp
+      END DO
+
+      IF( nActP > 0 )THEN
+        IF( MaxEta - ypMin <= -40.0_DP )THEN
+          IF( eta - ypMin >= -745.0_DP )THEN
+            DO k = 1, nActP
+              yp  = yp_v(k)
+              ex  = MERGE( EXP( MAX( eta - yp, -745.0_DP ) ), 0.0_DP, eta - yp >= -745.0_DP )
+              idx = ActPIdx(k)
+              I0m_v(idx) = I0m_v(idx) - T  * ex
+              I1m_v(idx) = I1m_v(idx) - T2 * ( 1.0_DP + yp ) * ex
+              I2m_v(idx) = I2m_v(idx) - T3 * ( 2.0_DP + yp * ( 2.0_DP + yp ) ) * ex
+            END DO
+          END IF
+        ELSE
+          DO k = 1, nActP
+            z1_v(k) = eta       - yp_v(k)
+            z2_v(k) = eta_prime - yp_v(k)
+          END DO
+          CALL F012z_Pair_Row_Fukushima &
+            ( nActP, z1_v(1:nActP), z2_v(1:nActP), xi, dF0_v(1:nActP), dF1_v(1:nActP), dF2_v(1:nActP), &
+              ExNegAbsXi_Option=ExNegAbsXi )
+          DO k = 1, nActP
+            yp  = yp_v(k)
+            idx = ActPIdx(k)
+            IF( ABS( xi ) < 0.5_DP .AND. z1_v(k) <= -40.0_DP .AND. z2_v(k) <= -40.0_DP )THEN
+              IF( z1_v(k) >= -745.0_DP )THEN
+                ex = EXP( z1_v(k) )
+                I0m_v(idx) = I0m_v(idx) - T  * ex
+                I1m_v(idx) = I1m_v(idx) - T2 * ( 1.0_DP + yp ) * ex
+                I2m_v(idx) = I2m_v(idx) - T3 * ( 2.0_DP + yp * ( 2.0_DP + yp ) ) * ex
+              END IF
+            ELSE
+              dF0i = dF0_v(k)
+              dF1i = dF1_v(k)
+              dF2i = dF2_v(k)
+              I0m_v(idx) = I0m_v(idx) - Tfg  * dF0i
+              I1m_v(idx) = I1m_v(idx) - Tfg1 * ( dF1i + yp * dF0i )
+              I2m_v(idx) = I2m_v(idx) - Tfg2 * ( dF2i + yp * ( 2.0_DP * dF1i + yp * dF0i ) )
+            END IF
+          END DO
+        END IF
+      END IF
+
+      IF( NeedTrans )THEN
+        IF( nAct == nPack )THEN
+#if !defined(WEAKLIB_OMP_OL) && !defined(WEAKLIB_OACC)
+          !$OMP SIMD REDUCTION(+:R1a,R2a)
+#endif
+          DO k = 1, nPack
+            R1a = R1a + ABC_IMD_W(k, 1, 1) * I2m_v(k) + ABC_IMD_W(k, 2, 1) * I1m_v(k) + ABC_IMD_W(k, 3, 1) * I0m_v(k)
+            R2a = R2a + ABC_IMD_W(k, 1, 2) * I2m_v(k) + ABC_IMD_W(k, 2, 2) * I1m_v(k) + ABC_IMD_W(k, 3, 2) * I0m_v(k)
+          END DO
+        ELSE
+          DO k = 1, nAct
+            idx = ActIdx(k)
+            R1a = R1a + ABC_IMD_W(idx, 1, 1) * I2m_v(k) + ABC_IMD_W(idx, 2, 1) * I1m_v(k) + ABC_IMD_W(idx, 3, 1) * I0m_v(k)
+            R2a = R2a + ABC_IMD_W(idx, 1, 2) * I2m_v(k) + ABC_IMD_W(idx, 2, 2) * I1m_v(k) + ABC_IMD_W(idx, 3, 2) * I0m_v(k)
+          END DO
+        END IF
+      ELSE
+        IF( nAct == nPack )THEN
+#if !defined(WEAKLIB_OMP_OL) && !defined(WEAKLIB_OACC)
+          !$OMP SIMD REDUCTION(+:R2a)
+#endif
+          DO k = 1, nPack
+            R2a = R2a + ABC_IMD_W(k, 1, 2) * I2m_v(k) + ABC_IMD_W(k, 2, 2) * I1m_v(k) + ABC_IMD_W(k, 3, 2) * I0m_v(k)
+          END DO
+        ELSE
+          DO k = 1, nAct
+            idx = ActIdx(k)
+            R2a = R2a + ABC_IMD_W(idx, 1, 2) * I2m_v(k) + ABC_IMD_W(idx, 2, 2) * I1m_v(k) + ABC_IMD_W(idx, 3, 2) * I0m_v(k)
+          END DO
+        END IF
+      END IF
+      RETURN
+    END IF
+#endif
+
+    DO k = 1, nPack
+      ym = Em_pack(k) * InvT
+      IF( MaxEta - ym < -745.0_DP ) CYCLE
+      CALL Compute_Is_Integrals_Pre( ym, T, T2, T3, eta, eta_prime, xi, IsSmallXi, fg, I0m, I1m, I2m )
+      yp = Ep_pack(k) * InvT
+      IF( MaxEta - yp < -745.0_DP )THEN
+        I0p = 0.0_DP; I1p = 0.0_DP; I2p = 0.0_DP
+      ELSE
+        CALL Compute_Is_Integrals_Pre( yp, T, T2, T3, eta, eta_prime, xi, IsSmallXi, fg, I0p, I1p, I2p )
+      END IF
+      I0v = I0m - I0p; I1v = I1m - I1p; I2v = I2m - I2p
+      IF( NeedTrans )THEN
+        R1a = R1a + ABC_IMD_W(k, 1, 1) * I2v + ABC_IMD_W(k, 2, 1) * I1v + ABC_IMD_W(k, 3, 1) * I0v
+      END IF
+      R2a = R2a + ABC_IMD_W(k, 1, 2) * I2v + ABC_IMD_W(k, 2, 2) * I1v + ABC_IMD_W(k, 3, 2) * I0v
+    END DO
+  END SUBROUTINE Compute_IMD_Row_Contract
 
 
   PURE FUNCTION Eval_f_gamma( z ) RESULT( res )

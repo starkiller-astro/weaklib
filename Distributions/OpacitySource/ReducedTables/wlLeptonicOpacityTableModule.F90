@@ -2,7 +2,6 @@ MODULE wlLeptonicOpacityTableModule
 
   USE wlKindModule, ONLY: DP
   USE, INTRINSIC :: ISO_FORTRAN_ENV, ONLY: INT64
-  USE, INTRINSIC :: ISO_FORTRAN_ENV, ONLY: INT64
   USE wlInterpolationUtilitiesModule, ONLY: Index1D,Linear
   USE wlLeptonicTableSourceModule, ONLY: &
     LeptonicTablesReady, SourceFields, SourceShape, &
@@ -220,97 +219,139 @@ CONTAINS
     END DO
   END SUBROUTINE LookupMixedLeptonKernels
 
-  SUBROUTINE LookupMixedLeptonKernelGrid(EnergyMeV,T,MuE,MuM,Enabled,Kernel,OK,MagnitudeScale_Option)
+  SUBROUTINE LookupMixedLeptonKernelGrid &
+    ( nE, EnergyMeV, T, MuE, MuM, Enabled, Kernel, OK, MagnitudeScale_Option, &
+      Dnu0_Elec_Option, ReverseKernel_Option )
     ! Evaluate the zeroth-moment LFE, LFC and IMD forward kernels over the full
-    ! (NE, NE) energy grid at a single thermodynamic state (T, MuE, MuM) in MeV.
+    ! (nE, nE) energy grid at a single thermodynamic state (T, MuE, MuM) in MeV.
     ! Hoists temperature-cell lookup, MuE/T, MuM/T and LOG(MagnitudeScale) once
     ! per grid evaluation and traverses MixedPrimitive in stride-1 order.
+    ! When Dnu0_Elec_Option(2*nE) (electron nu/nubar equilibrium occupation) is
+    ! supplied, evaluates the reverse LFE/LFC kernel for boundary bins (Dnu_0 == 0)
+    ! from the identical PrimitiveCell lookup with flipped Reverse flag (zero extra
+    ! table searches and zero automatic local arrays on GPU).
 #if defined(WEAKLIB_OMP_OL)
     !$OMP DECLARE TARGET
 #elif defined(WEAKLIB_OACC)
     !$ACC ROUTINE SEQ
 #endif
-    REAL(DP),INTENT(in) :: EnergyMeV(:),T,MuE,MuM
-    LOGICAL,INTENT(in)  :: Enabled(3)
-    REAL(DP),INTENT(inout) :: Kernel(:,:,:,:)
-    LOGICAL,INTENT(out) :: OK
-    REAL(DP),INTENT(in),OPTIONAL :: MagnitudeScale_Option
+    INTEGER,  INTENT(in)    :: nE
+    REAL(DP), INTENT(in)    :: EnergyMeV(nE), T, MuE, MuM
+    LOGICAL,  INTENT(in)    :: Enabled(3)
+    REAL(DP), INTENT(inout) :: Kernel(nE,nE,2,3)
+    LOGICAL,  INTENT(out)   :: OK
+    REAL(DP), INTENT(in),    OPTIONAL :: MagnitudeScale_Option
+    REAL(DP), INTENT(in),    OPTIONAL :: Dnu0_Elec_Option(2*nE)
+    REAL(DP), INTENT(inout), OPTIONAL :: ReverseKernel_Option(nE,nE,2,2)
 
-    INTEGER  :: NE,NT,IT,F,SF,I1,I2,iCh,Nodes(2)
-    REAL(DP) :: LT,UT,InvT,MuE_T,MuM_T,LogMagScale,Omega_T,Shift,Charge,Reverse,A,B,D,Val
-    LOGICAL  :: HaveScale,ZeroScale,PointOK
+    INTEGER  :: NE_Tab, NT, IT, F, SF, I1, I2, iCh, Nodes(2)
+    REAL(DP) :: LT, UT, InvT, MuE_T, MuM_T, LogMagScale, Omega_T, Shift, Charge, Reverse, A, B, D, Val, RevVal
+    LOGICAL  :: HaveScale, ZeroScale, PointOK, HaveRev, WantRev
 
-    DO F=1,3
-      IF(Enabled(F))Kernel(:,:,:,F)=0.0_DP
+    DO F = 1, 3
+      IF ( Enabled(F) ) Kernel(:,:,:,F) = 0.0_DP
     END DO
-    OK=.FALSE.
-    IF(.NOT.ANY(Enabled))THEN
-      OK=.TRUE.
+    HaveRev = PRESENT( Dnu0_Elec_Option ) .AND. PRESENT( ReverseKernel_Option )
+    IF ( HaveRev ) THEN
+      IF ( Enabled(1) ) ReverseKernel_Option(:,:,:,1) = 0.0_DP
+      IF ( Enabled(2) ) ReverseKernel_Option(:,:,:,2) = 0.0_DP
+    END IF
+    OK = .FALSE.
+    IF ( .NOT. ANY( Enabled ) ) THEN
+      OK = .TRUE.
       RETURN
     END IF
-    IF(.NOT.LeptonicTablesReady .OR. T<=0.0_DP)RETURN
-    NT=SIZE(LogTemperature); NE=SIZE(MixedPrimitive,1)
-    IF(SIZE(EnergyMeV)/=NE .OR. ANY(SHAPE(Kernel)/=[NE,NE,2,3]))RETURN
-    LT=LOG(T)
-    IF(LT<LogTemperature(1) .OR. LT>LogTemperature(NT))RETURN
-    HaveScale=PRESENT(MagnitudeScale_Option)
-    ZeroScale=.FALSE.
-    LogMagScale=0.0_DP
-    IF(HaveScale)THEN
-      IF(MagnitudeScale_Option<0.0_DP)RETURN
-      IF(MagnitudeScale_Option==0.0_DP)THEN
-        ZeroScale=.TRUE.
+    IF ( .NOT. LeptonicTablesReady .OR. T <= 0.0_DP ) RETURN
+    NT = SIZE( LogTemperature )
+    NE_Tab = SIZE( MixedPrimitive, 1 )
+    IF ( nE /= NE_Tab ) RETURN
+    LT = LOG( T )
+    IF ( LT < LogTemperature(1) .OR. LT > LogTemperature(NT) ) RETURN
+    HaveScale   = PRESENT( MagnitudeScale_Option )
+    ZeroScale   = .FALSE.
+    LogMagScale = 0.0_DP
+    IF ( HaveScale ) THEN
+      IF ( MagnitudeScale_Option < 0.0_DP ) RETURN
+      IF ( MagnitudeScale_Option == 0.0_DP ) THEN
+        ZeroScale = .TRUE.
       ELSE
-        LogMagScale=LOG(MagnitudeScale_Option)
+        LogMagScale = LOG( MagnitudeScale_Option )
       END IF
     END IF
-    IT=MAX(1,Index1D(LT,LogTemperature,NT))
-    UT=(LT-LogTemperature(IT))/(LogTemperature(IT+1)-LogTemperature(IT))
-    InvT=1.0_DP/T
-    MuE_T=MuE*InvT
-    MuM_T=MuM*InvT
+    IT    = MAX( 1, Index1D( LT, LogTemperature, NT ) )
+    UT    = ( LT - LogTemperature(IT) ) / ( LogTemperature(IT+1) - LogTemperature(IT) )
+    InvT  = 1.0_DP / T
+    MuE_T = MuE * InvT
+    MuM_T = MuM * InvT
 
-    DO F=1,3
-      IF(.NOT.Enabled(F))CYCLE
-      SF=MixedSlot(F)
-      IF(SF==0)RETURN
-      IF(ZeroScale)CYCLE
-      Reverse=MERGE(1.0_DP,0.0_DP,F==2)
-      DO I2=1,NE
-        DO I1=1,NE
-          Nodes=[I1,I2]
-          IF(F==3)THEN
-            Omega_T=(EnergyMeV(I1)+EnergyMeV(I2))*InvT
+    DO F = 1, 3
+      IF ( .NOT. Enabled(F) ) CYCLE
+      SF = MixedSlot(F)
+      IF ( SF == 0 ) RETURN
+      IF ( ZeroScale ) CYCLE
+      Reverse = MERGE( 1.0_DP, 0.0_DP, F == 2 )
+      DO I2 = 1, nE
+        DO I1 = 1, nE
+          Nodes = [ I1, I2 ]
+          IF ( F == 3 ) THEN
+            Omega_T = ( EnergyMeV(I1) + EnergyMeV(I2) ) * InvT
           ELSE
-            Omega_T=(EnergyMeV(I1)-EnergyMeV(I2))*InvT
+            Omega_T = ( EnergyMeV(I1) - EnergyMeV(I2) ) * InvT
           END IF
-          Shift=EnergyOrigin(I1,I2,SF)*InvT
-          DO iCh=1,2
-            IF(F==2)THEN
-              Charge=MERGE(-1.0_DP,1.0_DP,iCh==1)
+          Shift = EnergyOrigin(I1,I2,SF) * InvT
+          DO iCh = 1, 2
+            IF ( F == 2 ) THEN
+              Charge = MERGE( -1.0_DP, 1.0_DP, iCh == 1 )
             ELSE
-              Charge=MERGE(1.0_DP,-1.0_DP,iCh==1)
+              Charge = MERGE( 1.0_DP, -1.0_DP, iCh == 1 )
             END IF
-            A=Charge*MuE_T
-            B=Charge*MuM_T-Omega_T
-            D=A-B
-            IF(HaveScale)THEN
-              CALL BlockedKernelValue(F,1,Nodes,IT,UT,A-Shift,B-Shift,D,Reverse,Val,PointOK, &
-                MagnitudeScale_Option=MagnitudeScale_Option,LogMagnitudeScale_Option=LogMagScale)
-            ELSE
-              CALL BlockedKernelValue(F,1,Nodes,IT,UT,A-Shift,B-Shift,D,Reverse,Val,PointOK)
+            A = Charge * MuE_T
+            B = Charge * MuM_T - Omega_T
+            D = A - B
+            WantRev = .FALSE.
+            IF ( HaveRev .AND. F <= 2 ) THEN
+              IF ( F == 1 ) THEN
+                WantRev = ( Dnu0_Elec_Option((iCh - 1) * nE + I2) == 0.0_DP )
+              ELSE
+                WantRev = ( Dnu0_Elec_Option((iCh - 1) * nE + I1) == 0.0_DP )
+              END IF
             END IF
-            IF(.NOT.PointOK .OR. .NOT.IsFiniteDP(Val))RETURN
-            IF(F==2)THEN
-              Kernel(I2,I1,iCh,F)=Val
+            IF ( WantRev ) THEN
+              IF ( HaveScale ) THEN
+                CALL BlockedKernelValue( F, 1, Nodes, IT, UT, A-Shift, B-Shift, D, Reverse, Val, PointOK, &
+                  MagnitudeScale_Option=MagnitudeScale_Option, LogMagnitudeScale_Option=LogMagScale, &
+                  ReverseValue_Option=RevVal )
+              ELSE
+                CALL BlockedKernelValue( F, 1, Nodes, IT, UT, A-Shift, B-Shift, D, Reverse, Val, PointOK, &
+                  ReverseValue_Option=RevVal )
+              END IF
+              IF ( .NOT. PointOK .OR. .NOT. IsFiniteDP( Val ) .OR. .NOT. IsFiniteDP( RevVal ) .OR. RevVal < 0.0_DP ) RETURN
+              IF ( F == 1 ) THEN
+                Kernel(I1,I2,iCh,1)               = Val
+                ReverseKernel_Option(I2,I1,iCh,1) = RevVal
+              ELSE
+                Kernel(I2,I1,iCh,2)               = Val
+                ReverseKernel_Option(I1,I2,iCh,2) = RevVal
+              END IF
             ELSE
-              Kernel(I1,I2,iCh,F)=Val
+              IF ( HaveScale ) THEN
+                CALL BlockedKernelValue( F, 1, Nodes, IT, UT, A-Shift, B-Shift, D, Reverse, Val, PointOK, &
+                  MagnitudeScale_Option=MagnitudeScale_Option, LogMagnitudeScale_Option=LogMagScale )
+              ELSE
+                CALL BlockedKernelValue( F, 1, Nodes, IT, UT, A-Shift, B-Shift, D, Reverse, Val, PointOK )
+              END IF
+              IF ( .NOT. PointOK .OR. .NOT. IsFiniteDP( Val ) ) RETURN
+              IF ( F == 2 ) THEN
+                Kernel(I2,I1,iCh,F) = Val
+              ELSE
+                Kernel(I1,I2,iCh,F) = Val
+              END IF
             END IF
           END DO
         END DO
       END DO
     END DO
-    OK=.TRUE.
+    OK = .TRUE.
   END SUBROUTINE LookupMixedLeptonKernelGrid
 
 
@@ -354,7 +395,8 @@ CONTAINS
     OK=IsFiniteDP(Value) .AND. IsFiniteDP(Secant)
   END SUBROUTINE PrimitiveCell
 
-  SUBROUTINE BlockedKernelValue(F,M,Nodes,IT,UT,XA,XB,Affinity,Reverse,Value,OK,MagnitudeScale_Option,LogMagnitudeScale_Option)
+  SUBROUTINE BlockedKernelValue(F,M,Nodes,IT,UT,XA,XB,Affinity,Reverse,Value,OK, &
+      MagnitudeScale_Option,LogMagnitudeScale_Option,ReverseValue_Option)
 #if defined(WEAKLIB_OMP_OL)
     !$OMP DECLARE TARGET
 #elif defined(WEAKLIB_OACC)
@@ -365,14 +407,21 @@ CONTAINS
     ! Optional existing native kernel unit factor (or its precomputed log).
     ! Applying it in the same logarithmic product as charged-lepton blocking
     ! preserves representable native rates when the unconverted kernel underflows.
+    ! Optional ReverseValue_Option computes the companion reversed-direction rate
+    ! (Reverse -> 1 - Reverse) from the exact same PrimitiveCell lookup.
     ! PrimitiveCell secants are part of the rate VALUE, not material derivatives.
     REAL(DP),INTENT(in),OPTIONAL :: MagnitudeScale_Option,LogMagnitudeScale_Option
     REAL(DP),INTENT(out) :: Value
+    REAL(DP),INTENT(out),OPTIONAL :: ReverseValue_Option
     LOGICAL,INTENT(out) :: OK
     INTEGER :: IA,IB
     REAL(DP) :: A,B,D,LA,LB,MA,MB,SA,VA,SB,VB,MeanSlope,R,Boundary,Term1,Term2,LogFactor
     REAL(DP) :: LogSA,LogSB,LogVB,BaseSupp,Suppression,LogScale,ZA,ZB,LogDenA,LogDenB,InvDenA,InvDenB
+    REAL(DP) :: BaseSuppRev,SuppressionRev,BaseComb,RevVal,LogR
+    LOGICAL  :: WantRev,FwdDone,RevDone
     Value=0.0_DP
+    WantRev=PRESENT(ReverseValue_Option)
+    IF(WantRev)ReverseValue_Option=0.0_DP
     A=MAX(XA,XB)
     B=MIN(XA,XB)
     D=ABS(Affinity)
@@ -387,6 +436,10 @@ CONTAINS
       MeanSlope=MA*((A-Boundary)/D)+MB*((Boundary-B)/D)
     ELSE
       MeanSlope=(LA-LB)/D
+    END IF
+    IF(LA==0.0_DP .AND. MeanSlope==0.0_DP)THEN
+      OK=.TRUE.
+      RETURN
     END IF
     R=1.0_DP
     IF(D>0.0_DP)R=D/OneMinusExpMinus(D)
@@ -404,16 +457,16 @@ CONTAINS
       END IF
       BaseSupp=MIN(Affinity,0.0_DP)-Reverse*Affinity
       Suppression=BaseSupp+LogScale
+      BaseSuppRev=MIN(Affinity,0.0_DP)-(1.0_DP-Reverse)*Affinity
+      SuppressionRev=BaseSuppRev+LogScale
+      FwdDone=.FALSE.
+      RevDone=.NOT.WantRev
       ! Fast linear-range path: avoids LOG(1+Z), LOG(R), and duplicate EXP calls
       ! when all factors stay well inside IEEE DP normal range (|arg| < 200)
       ! and the result is safely above subnormal underflow (> 1e-200); otherwise
       ! falls through to the exact log-space formula below.
-      IF(ABS(A)<200.0_DP .AND. ABS(B)<200.0_DP .AND. ABS(Suppression)<200.0_DP)THEN
-        IF(LA==0.0_DP .AND. MeanSlope==0.0_DP)THEN
-          Value=0.0_DP
-          OK=.TRUE.
-          RETURN
-        END IF
+      IF(ABS(A)<200.0_DP .AND. ABS(B)<200.0_DP .AND. &
+         (ABS(Suppression)<200.0_DP .OR. (WantRev .AND. ABS(SuppressionRev)<200.0_DP)))THEN
         IF(ABS(A)>=38.0_DP)THEN
           SA=MERGE(1.0_DP,EXP(A),A>=0.0_DP)
         ELSE
@@ -435,16 +488,34 @@ CONTAINS
           SB=MERGE(1.0_DP,ZB,B>=0.0_DP)*InvDenB
           VB=MERGE(ZB,1.0_DP,B>=0.0_DP)*InvDenB
         END IF
-        IF(BaseSupp==0.0_DP .AND. PRESENT(MagnitudeScale_Option))THEN
-          Value=(LA*SA*VB+(MeanSlope*R)*SB)*MagnitudeScale_Option
-        ELSE
-          Value=(LA*SA*VB+(MeanSlope*R)*SB)*EXP(Suppression)
+        BaseComb=LA*SA*VB+(MeanSlope*R)*SB
+        IF(ABS(Suppression)<200.0_DP)THEN
+          IF(BaseSupp==0.0_DP .AND. PRESENT(MagnitudeScale_Option))THEN
+            Value=BaseComb*MagnitudeScale_Option
+          ELSE
+            Value=BaseComb*EXP(Suppression)
+          END IF
+          IF(Value>1.0e-200_DP .AND. IsFiniteDP(Value))THEN
+            FwdDone=.TRUE.
+          ELSE
+            Value=0.0_DP
+          END IF
         END IF
-        IF(Value>1.0e-200_DP .AND. IsFiniteDP(Value))THEN
+        IF(WantRev .AND. ABS(SuppressionRev)<200.0_DP)THEN
+          IF(BaseSuppRev==0.0_DP .AND. PRESENT(MagnitudeScale_Option))THEN
+            RevVal=BaseComb*MagnitudeScale_Option
+          ELSE
+            RevVal=BaseComb*EXP(SuppressionRev)
+          END IF
+          IF(RevVal>1.0e-200_DP .AND. IsFiniteDP(RevVal))THEN
+            ReverseValue_Option=RevVal
+            RevDone=.TRUE.
+          END IF
+        END IF
+        IF(FwdDone .AND. RevDone)THEN
           OK=.TRUE.
           RETURN
         END IF
-        Value=0.0_DP
       END IF
       ZA=EXP(-ABS(A))
       LogDenA=LOG(1.0_DP+ZA)
@@ -453,10 +524,20 @@ CONTAINS
       LogDenB=LOG(1.0_DP+ZB)
       LogSB=MIN(B,0.0_DP)-LogDenB
       LogVB=-MAX(B,0.0_DP)-LogDenB
-      Term1=ScaledValue(LA,LogSA+LogVB+Suppression)
-      Term2=ScaledValue(MeanSlope,LogSB+LOG(R)+Suppression)
-      Value=Term1+Term2
+      LogR=LOG(R)
+      IF(.NOT.FwdDone)THEN
+        Term1=ScaledValue(LA,LogSA+LogVB+Suppression)
+        Term2=ScaledValue(MeanSlope,LogSB+LogR+Suppression)
+        Value=Term1+Term2
+      END IF
       OK=Value>=0.0_DP .AND. IsFiniteDP(Value)
+      IF(WantRev .AND. .NOT.RevDone)THEN
+        Term1=ScaledValue(LA,LogSA+LogVB+SuppressionRev)
+        Term2=ScaledValue(MeanSlope,LogSB+LogR+SuppressionRev)
+        RevVal=Term1+Term2
+        ReverseValue_Option=RevVal
+        OK=OK .AND. RevVal>=0.0_DP .AND. IsFiniteDP(RevVal)
+      END IF
       RETURN
     END IF
     CALL LogisticPair(A,SA,VA)
