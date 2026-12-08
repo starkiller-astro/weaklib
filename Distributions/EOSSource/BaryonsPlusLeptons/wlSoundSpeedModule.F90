@@ -200,7 +200,6 @@ CONTAINS
     h = (1.0_dp + (Ebary + Eele + Emu + Erad)/cvel**2 + (Pbary + Pele + Pmu + Prad)/D/cvel**2)
 
     Cs = SQRT(AdiabaticIndex * (Pbary + Pele + Pmu + Prad) / (D*h))
-    Cs = SQRT(AdiabaticIndex * (Pbary + Pele + Pmu + Erad) / (D))
 
   END SUBROUTINE CalculateSoundSpeed_Separate
 

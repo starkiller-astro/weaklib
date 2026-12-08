@@ -2,15 +2,15 @@ MODULE wlEosTemperatureCombinedInversionModule
 
   USE wlKindModule, ONLY: &
     dp
-  USE wlInterpolationModule, ONLY: &
-    LogInterpolateSingleVariable
+  USE wlEosConstantsModule, ONLY: &
+    asol, kmev, ergmev, rmu
   USE wlInterpolationUtilitiesModule, ONLY: &
     Index1D_Lin, &
     Index1D_Log
   USE wlLeptonEOSTableModule, ONLY: &
     HelmTableType
   USE wlLeptonPhotonGasEOS, ONLY: &
-    GetPhotonLeptonGasEOS
+    EvaluateLeptonGasPES
 
   IMPLICIT NONE
   PRIVATE
@@ -89,10 +89,12 @@ CONTAINS
     REAL(dp) :: T_a, T_b, T_c, T_eval
     REAL(dp) :: X_a, X_b, X_c, X_eval
     REAL(dp) :: f_a, f_b, f_c, f_eval
-    REAL(dp) :: LogD, P_lp, E_lp, S_lp
+    REAL(dp) :: LogD, D_node, prad, erad, srad
+    REAL(dp) :: P_el, E_el, S_el, P_mu, E_mu, S_mu, P_lp, E_lp, S_lp
+    REAL(dp) :: dD_loc, dYp_loc, p00, p01
     REAL(dp) :: LogDs_i(2), Yps_i(2), YeNodes(2), YmNodes(2)
     REAL(dp) :: Xs_eval(2,2)
-    LOGICAL  :: IsLinearBaryon
+    LOGICAL  :: IsLinearBaryon, ZeroMuon
 
     Yp = Ye + Ym
     Ye_over_Yp = Ye / Yp
@@ -116,8 +118,11 @@ CONTAINS
     Yps_i   = Yps(iYp:iYp+1)
     YeNodes = Yps_i * Ye_over_Yp
     YmNodes = Yps_i * Ym_over_Yp
+    dD_loc  = ( LogD - LogDs_i(1) ) / ( LogDs_i(2) - LogDs_i(1) )
+    dYp_loc = ( Yp   - Yps_i(1)   ) / ( Yps_i(2)   - Yps_i(1)   )
 
     IsLinearBaryon = ( iVar == iPlaneP )
+    ZeroMuon       = ( Ym == 0.0_dp )
 
     i_a = 1
     i_b = SizeTs
@@ -140,23 +145,47 @@ CONTAINS
 
     DO
       T_eval = Ts(iEval)
+      prad   = asol / 3.0_dp * T_eval * T_eval * T_eval * T_eval
       DO iD_l = 1, 2
+        D_node = Ds(iD+iD_l-1)
+        erad   = 3.0_dp * prad / D_node
+        srad   = ( prad / D_node + erad ) / T_eval / ( kmev * ergmev / rmu )
+        IF( ZeroMuon )THEN
+          CALL EvaluateLeptonGasPES( HelmTableMuons, T_eval, D_node, 0.0_dp, P_mu, E_mu, S_mu )
+        END IF
         DO iY_l = 1, 2
-          CALL GetPhotonLeptonGasEOS &
-                 ( Ds(iD+iD_l-1), T_eval, YeNodes(iY_l), YmNodes(iY_l), &
-                   HelmTableElectrons, HelmTableMuons, P_lp, E_lp, S_lp )
+          CALL EvaluateLeptonGasPES( HelmTableElectrons, T_eval, D_node, YeNodes(iY_l), P_el, E_el, S_el )
+          IF( .NOT. ZeroMuon )THEN
+            CALL EvaluateLeptonGasPES( HelmTableMuons, T_eval, D_node, YmNodes(iY_l), P_mu, E_mu, S_mu )
+          END IF
           IF( IsLinearBaryon )THEN
+            P_lp = ( prad + P_el ) + P_mu
             Xs_eval(iD_l, iY_l) = LOG10( ( ( Xs(iD+iD_l-1, iEval, iYp+iY_l-1) - OS ) + P_lp ) + OS )
           ELSE IF( iVar == iPlaneE )THEN
+            E_lp = ( erad + E_el ) + E_mu
             Xs_eval(iD_l, iY_l) = LOG10( ( ( 10.0_dp**Xs(iD+iD_l-1, iEval, iYp+iY_l-1) - OS ) + E_lp ) + OS )
           ELSE
+            S_lp = ( srad + S_el ) + S_mu
             Xs_eval(iD_l, iY_l) = LOG10( ( ( 10.0_dp**Xs(iD+iD_l-1, iEval, iYp+iY_l-1) - OS ) + S_lp ) + OS )
           END IF
         END DO
       END DO
 
-      CALL LogInterpolateSingleVariable &
-             ( LogD, Yp, LogDs_i, Yps_i, OS, Xs_eval, X_eval )
+      ! Exact symmetric 2D log-linear interpolation matching LogInterpolateSingleVariable_2D_Custom_Point
+      ! using precomputed loop-invariant cell fractions (dD_loc, dYp_loc).
+      IF( dD_loc <= 0.5_dp )THEN
+        p00 = Xs_eval(1,1) + dD_loc * ( Xs_eval(2,1) - Xs_eval(1,1) )
+        p01 = Xs_eval(1,2) + dD_loc * ( Xs_eval(2,2) - Xs_eval(1,2) )
+      ELSE
+        p00 = Xs_eval(2,1) + ( 1.0_dp - dD_loc ) * ( Xs_eval(1,1) - Xs_eval(2,1) )
+        p01 = Xs_eval(2,2) + ( 1.0_dp - dD_loc ) * ( Xs_eval(1,2) - Xs_eval(2,2) )
+      END IF
+      IF( dYp_loc <= 0.5_dp )THEN
+        p00 = p00 + dYp_loc * ( p01 - p00 )
+      ELSE
+        p00 = p01 + ( 1.0_dp - dYp_loc ) * ( p00 - p01 )
+      END IF
+      X_eval = 10.0_dp ** p00 - OS
 
       f_eval = X - X_eval
 

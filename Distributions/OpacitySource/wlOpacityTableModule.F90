@@ -272,6 +272,8 @@ CONTAINS
 
     CALL DeAllocateGrid( OpTab % EnergyGrid ) 
     CALL DeAllocateGrid( OpTab % EtaGrid ) 
+    IF( ALLOCATED( OpTab % MuBGrid % Values ) ) &
+      CALL DeAllocateGrid( OpTab % MuBGrid )
 
     CALL DeAllocateEquationOfStateTable( OpTab % EOSTable )
  

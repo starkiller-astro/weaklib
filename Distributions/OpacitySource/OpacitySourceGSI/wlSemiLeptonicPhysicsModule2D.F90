@@ -627,14 +627,18 @@ SUBROUTINE Integrate_E3_Row_2D &
     !$ACC ROUTINE SEQ
 #endif
 
-  ! Local amplitude workspace arrays and scalars moved into shared Eval_Row_Ampsq_Fast
-  INTEGER,  PARAMETER :: nRowMax = 64
   REAL(DP), PARAMETER :: FDCutHigh = 40.0_DP
-  INTEGER  :: j, k, nAct
-  LOGICAL  :: UseFastRow, AllValidKin, UseSharedExp
-  REAL(DP) :: E3, E4, xf3, xf4, Occ34, xamp, C_fd, ExpNegC, x3, x4, u3, x3_lo, x3_hi, x4_lo, x4_hi, OccConst
+  INTEGER  :: j
+  LOGICAL  :: UseSharedExp
+  REAL(DP) :: E3, E4, xf3, xf4, Occ34, xamp, C_fd, ExpNegC, x3, x4, u3
+#if !defined(WEAKLIB_OMP_OL) && !defined(WEAKLIB_OACC)
+  INTEGER,  PARAMETER :: nRowMax = 64
+  INTEGER  :: k, nAct
+  LOGICAL  :: UseFastRow, AllValidKin
+  REAL(DP) :: x3_lo, x3_hi, x4_lo, x4_hi, OccConst
   REAL(DP) :: E1, E4f_base, Mass3Sq, Mass4Sq, MinKin
   REAL(DP) :: E3_v(nRowMax), E4f_v(nRowMax), W_v(nRowMax), P3sq_v(nRowMax), P4sq_v(nRowMax)
+#endif
 
   RowSum = 0.0_DP
   Valid  = .TRUE.
@@ -645,8 +649,10 @@ SUBROUTINE Integrate_E3_Row_2D &
   ExpNegC      = 0.0_DP
   IF( UseSharedExp ) ExpNegC = EXP( -C_fd )
 
+#if !defined(WEAKLIB_OMP_OL) && !defined(WEAKLIB_OACC)
   UseFastRow = ( nE <= nRowMax .AND. IncludeCorrections(3) == 0 .AND. E2f >= Mass2 .AND. P2sq >= 0.0_DP )
   IF( .NOT. UseFastRow )THEN
+#endif
     DO j = 1, nE
       E3 = xa(j) * dE3 + E3_min
       E4 = Enu + E2 - E3
@@ -675,6 +681,7 @@ SUBROUTINE Integrate_E3_Row_2D &
       RowSum = RowSum + ( Occ34 * xamp * wxa(j) )
     END DO
     RETURN
+#if !defined(WEAKLIB_OMP_OL) && !defined(WEAKLIB_OACC)
   END IF
 
   ! --- Fast vectorized E3-row path for reactions 1 & 2 with DoFF = .FALSE. ---
@@ -826,15 +833,19 @@ SUBROUTINE Integrate_E3_Row_2D &
     ( nAct, AllValidKin, .FALSE., Enu, E2, E2f, P2, P2sq, Mass2, Mass3, Mass4, U2, U4, &
       ReactionIndex, IncludeCorrections, Coeffs, E3_v(1:nAct), E4f_v(1:nAct), &
       P3sq_v(1:nAct), P4sq_v(1:nAct), W_v(1:nAct), RowSum, Valid )
+#endif
 END SUBROUTINE Integrate_E3_Row_2D
 
 
+#if !defined(WEAKLIB_OMP_OL) && !defined(WEAKLIB_OACC)
 SUBROUTINE Eval_Row_Ampsq_Fast &
   ( nAct, AllValidKinIn, Crossing, Enu, E2, E2f, P2, P2sq, Mass2, Mass3, Mass4, U2, U4, &
     ReactionIndex, IncludeCorrections, Coeffs, E3_v, E4f_v, P3sq_v, P4sq_v, W_v, RowSum, Valid )
-  ! Shared SIMD LO+WM+PS amplitude evaluator for DoFF=.FALSE. rows in both
+  ! Shared CPU-SIMD LO+WM+PS amplitude evaluator for DoFF=.FALSE. rows in both
   ! Integrate_E3_Row_2D (Reactions 1 & 2, Crossing=.FALSE.) and
   ! Integrate_E3_Row_2D_D (Reaction 3, Crossing=.TRUE. with E3_v = -E3).
+  ! Excluded from GPU offload builds to avoid 64-element per-thread stack arrays
+  ! and excessive VGPR pressure; GPU builds use the scalar Calc_Ampsq_PreP2 loop.
   INTEGER,  INTENT(IN) :: nAct, ReactionIndex, IncludeCorrections(3)
   LOGICAL,  INTENT(IN) :: AllValidKinIn, Crossing
   REAL(DP), INTENT(IN) :: Enu, E2, E2f, P2, P2sq, Mass2, Mass3, Mass4, U2, U4
@@ -842,11 +853,6 @@ SUBROUTINE Eval_Row_Ampsq_Fast &
   REAL(DP), INTENT(IN) :: E3_v(nAct), E4f_v(nAct), P3sq_v(nAct), P4sq_v(nAct), W_v(nAct)
   REAL(DP), INTENT(OUT) :: RowSum
   LOGICAL,  INTENT(OUT) :: Valid
-#if defined(WEAKLIB_OMP_OL)
-    !$OMP DECLARE TARGET
-#elif defined(WEAKLIB_OACC)
-    !$ACC ROUTINE SEQ
-#endif
 
   INTEGER, PARAMETER :: nRowMax = 64
   INTEGER  :: k
@@ -1507,6 +1513,7 @@ SUBROUTINE Eval_Row_Ampsq_Fast &
     END IF
   END IF
 END SUBROUTINE Eval_Row_Ampsq_Fast
+#endif
 
 
 SUBROUTINE Integrate_E3_Row_2D_D &
@@ -1514,7 +1521,7 @@ SUBROUTINE Integrate_E3_Row_2D_D &
     ReactionIndex, IncludeCorrections, Coeffs, nE, xa, wxa, RowSum, Valid )
   ! Evaluates the inner Gauss-Legendre quadrature over E3 for one E2 node in
   ! Integral_2D_D (reactions 3 and 4) inside wlSemiLeptonicPhysicsModule2D.
-  ! Reaction 3 with DoFF=.FALSE. routes through the shared SIMD Eval_Row_Ampsq_Fast.
+  ! Reaction 3 with DoFF=.FALSE. routes through the shared CPU-SIMD Eval_Row_Ampsq_Fast.
   REAL(DP), INTENT(IN)  :: Enu, E2, E2f, P2, P2sq, E3_min, dE3
   REAL(DP), INTENT(IN)  :: Mass2, Mass3, Mass4, U2, U4, Mu3, Mu4, InvT
   INTEGER , INTENT(IN)  :: ReactionIndex, IncludeCorrections(3), nE
@@ -1528,13 +1535,17 @@ SUBROUTINE Integrate_E3_Row_2D_D &
     !$ACC ROUTINE SEQ
 #endif
 
-  INTEGER,  PARAMETER :: nRowMax = 64
   REAL(DP), PARAMETER :: FDCutHigh = 40.0_DP
-  INTEGER  :: j, nAct
-  LOGICAL  :: UseSharedExp, UseFastRow, AllValidKin
-  REAL(DP) :: E3, E4, E4f, f3, f4, Occ34, xamp, C_fd, ExpNegC, x3, x4, u3
-  REAL(DP) :: E4f_base, Mass3Sq, Mass4Sq
+  INTEGER  :: j
+  LOGICAL  :: UseSharedExp
+  REAL(DP) :: E3, E4, f3, f4, Occ34, xamp, C_fd, ExpNegC, x3, x4, u3
+#if !defined(WEAKLIB_OMP_OL) && !defined(WEAKLIB_OACC)
+  INTEGER,  PARAMETER :: nRowMax = 64
+  INTEGER  :: nAct
+  LOGICAL  :: UseFastRow, AllValidKin
+  REAL(DP) :: E4f, E4f_base, Mass3Sq, Mass4Sq
   REAL(DP) :: E3_v(nRowMax), E4f_v(nRowMax), W_v(nRowMax), P3sq_v(nRowMax), P4sq_v(nRowMax)
+#endif
 
   RowSum = 0.0_DP
   Valid  = .TRUE.
@@ -1544,6 +1555,7 @@ SUBROUTINE Integrate_E3_Row_2D_D &
     UseSharedExp = ( ABS( C_fd ) <= 2.0_DP * FDCutHigh )
     ExpNegC      = 0.0_DP
     IF( UseSharedExp ) ExpNegC = EXP( -C_fd )
+#if !defined(WEAKLIB_OMP_OL) && !defined(WEAKLIB_OACC)
     UseFastRow = ( nE <= nRowMax .AND. IncludeCorrections(3) == 0 .AND. E2f >= Mass2 .AND. P2sq >= 0.0_DP )
     IF( UseFastRow )THEN
       E4f_base    = Enu + E2 - U4
@@ -1581,6 +1593,7 @@ SUBROUTINE Integrate_E3_Row_2D_D &
           P3sq_v(1:nAct), P4sq_v(1:nAct), W_v(1:nAct), RowSum, Valid )
       RETURN
     END IF
+#endif
     DO j = 1, nE
       E3 = xa(j) * dE3 + E3_min
       E4 = Enu + E3 + E2

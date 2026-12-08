@@ -480,8 +480,8 @@ CONTAINS
     !$OMP TARGET ENTER DATA MAP( to: A_Scat, B_Scat, C_Scat, ABC_LFE, &
     !$OMP   E_minus_Scat, E_minus_Scat_Min, LegWeight_L01, &
     !$OMP   xa_cos_theta, wa_cos_theta, xa_GLeg_ref, wa_GLeg_ref, &
-    !$OMP   xa_GLag, wa_GLag, MassPairDistinct, iDistinctMap, &
-    !$OMP   ChosenToTrueCaseMap, lam1, lam2, lam3, &
+    !$OMP   xa_GLag, wa_GLag, ChosenToTrueCaseMap, lam1, lam2, lam3 )
+    !$OMP TARGET UPDATE TO( MassPairDistinct, iDistinctMap, &
     !$OMP   iProcessMin, iProcessMax, nE2_Lepton, nThetaScattering, nDistinctCases )
     IF( nE1 == nE3 )THEN
     !$OMP TARGET ENTER DATA MAP( to: ABC_LFC, E_minus_LFC, LFE_ActiveCount, &
@@ -493,18 +493,18 @@ CONTAINS
     !$OMP   E_minus_IMD_Min, IMD_ActiveCount )
     END IF
 #elif defined(WEAKLIB_OACC)
-    !$ACC UPDATE DEVICE( A_Scat, B_Scat, C_Scat, ABC_LFE, &
+    !$ACC ENTER DATA COPYIN( A_Scat, B_Scat, C_Scat, ABC_LFE, &
     !$ACC   E_minus_Scat, E_minus_Scat_Min, LegWeight_L01, &
     !$ACC   xa_cos_theta, wa_cos_theta, xa_GLeg_ref, wa_GLeg_ref, &
-    !$ACC   xa_GLag, wa_GLag, MassPairDistinct, iDistinctMap, &
-    !$ACC   ChosenToTrueCaseMap, lam1, lam2, lam3, &
+    !$ACC   xa_GLag, wa_GLag, ChosenToTrueCaseMap, lam1, lam2, lam3 )
+    !$ACC UPDATE DEVICE( MassPairDistinct, iDistinctMap, &
     !$ACC   iProcessMin, iProcessMax, nE2_Lepton, nThetaScattering, nDistinctCases )
     IF( nE1 == nE3 )THEN
-    !$ACC UPDATE DEVICE( ABC_LFC, E_minus_LFC, LFE_ActiveCount, &
+    !$ACC ENTER DATA COPYIN( ABC_LFC, E_minus_LFC, LFE_ActiveCount, &
     !$ACC   E_minus_LFE_Pack, E_minus_LFC_Pack, ABC_LFE_W, ABC_LFC_W )
     END IF
     IF( IncludeIMD )THEN
-    !$ACC UPDATE DEVICE( A_IMD, B_IMD, C_IMD, &
+    !$ACC ENTER DATA COPYIN( A_IMD, B_IMD, C_IMD, &
     !$ACC   E_minus_IMD, E_plus_IMD, E_minus_IMD_Pack, E_plus_IMD_Pack, ABC_IMD_W, &
     !$ACC   E_minus_IMD_Min, IMD_ActiveCount )
     END IF
@@ -519,9 +519,7 @@ CONTAINS
     !$OMP TARGET EXIT DATA MAP( delete: A_Scat, B_Scat, C_Scat, ABC_LFE, &
     !$OMP   E_minus_Scat, E_minus_Scat_Min, LegWeight_L01, &
     !$OMP   xa_cos_theta, wa_cos_theta, xa_GLeg_ref, wa_GLeg_ref, &
-    !$OMP   xa_GLag, wa_GLag, MassPairDistinct, iDistinctMap, &
-    !$OMP   ChosenToTrueCaseMap, lam1, lam2, lam3, &
-    !$OMP   iProcessMin, iProcessMax, nE2_Lepton, nThetaScattering, nDistinctCases )
+    !$OMP   xa_GLag, wa_GLag, ChosenToTrueCaseMap, lam1, lam2, lam3 )
     IF( ALLOCATED(ABC_LFC) )THEN
     !$OMP TARGET EXIT DATA MAP( delete: ABC_LFC, E_minus_LFC, LFE_ActiveCount, &
     !$OMP   E_minus_LFE_Pack, E_minus_LFC_Pack, ABC_LFE_W, ABC_LFC_W )
@@ -530,6 +528,20 @@ CONTAINS
     !$OMP TARGET EXIT DATA MAP( delete: A_IMD, B_IMD, C_IMD, &
     !$OMP   E_minus_IMD, E_plus_IMD, E_minus_IMD_Pack, E_plus_IMD_Pack, ABC_IMD_W, &
     !$OMP   E_minus_IMD_Min, IMD_ActiveCount )
+    END IF
+#elif defined(WEAKLIB_OACC)
+    !$ACC EXIT DATA DELETE( A_Scat, B_Scat, C_Scat, ABC_LFE, &
+    !$ACC   E_minus_Scat, E_minus_Scat_Min, LegWeight_L01, &
+    !$ACC   xa_cos_theta, wa_cos_theta, xa_GLeg_ref, wa_GLeg_ref, &
+    !$ACC   xa_GLag, wa_GLag, ChosenToTrueCaseMap, lam1, lam2, lam3 )
+    IF( ALLOCATED(ABC_LFC) )THEN
+    !$ACC EXIT DATA DELETE( ABC_LFC, E_minus_LFC, LFE_ActiveCount, &
+    !$ACC   E_minus_LFE_Pack, E_minus_LFC_Pack, ABC_LFE_W, ABC_LFC_W )
+    END IF
+    IF( ALLOCATED(A_IMD) )THEN
+    !$ACC EXIT DATA DELETE( A_IMD, B_IMD, C_IMD, &
+    !$ACC   E_minus_IMD, E_plus_IMD, E_minus_IMD_Pack, E_plus_IMD_Pack, ABC_IMD_W, &
+    !$ACC   E_minus_IMD_Min, IMD_ActiveCount )
     END IF
 #endif
 

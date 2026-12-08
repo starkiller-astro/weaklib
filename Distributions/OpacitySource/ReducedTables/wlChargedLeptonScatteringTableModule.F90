@@ -200,8 +200,8 @@ CONTAINS
     !$OMP TARGET ENTER DATA MAP(to:LogTemperature,ChemicalCoordinate,LogNumberKernel,AngularRatio,EnergyOrigin)
     !$OMP TARGET UPDATE TO(ElectronScatteringTableReady,MuonScatteringTableReady,FourthCurrentRatio,ScatteringSlot)
 #elif defined(WEAKLIB_OACC)
-    !$ACC UPDATE DEVICE(LogTemperature,ChemicalCoordinate,LogNumberKernel,AngularRatio,EnergyOrigin, &
-    !$ACC   ElectronScatteringTableReady,MuonScatteringTableReady,FourthCurrentRatio,ScatteringSlot)
+    !$ACC ENTER DATA COPYIN(LogTemperature,ChemicalCoordinate,LogNumberKernel,AngularRatio,EnergyOrigin)
+    !$ACC UPDATE DEVICE(ElectronScatteringTableReady,MuonScatteringTableReady,FourthCurrentRatio,ScatteringSlot)
 #endif
   END SUBROUTINE PrepareChargedLeptonScatteringTables
 
@@ -214,22 +214,28 @@ CONTAINS
     INTEGER, INTENT(IN), OPTIONAL :: Indices(:)
     REAL(DP), INTENT(INOUT) :: Phi(:,:,:,:,:)
     INTEGER(INT64), INTENT(OUT) :: FailureCode
-    INTEGER :: IT(SIZE(T)),IH(SIZE(T)),Swap(SIZE(T)),A,X,I,J,C,S,NE,NT,NH,NC,NL
+    INTEGER :: IT(SIZE(T)),IH(SIZE(T)),Swap(SIZE(T)),PointIdx(NPoints),A,X,I,J,C,S,NE,NT,NH,NC,NL
     REAL(DP) :: UT(SIZE(T)),UH(SIZE(T)),L,H,V(4),F,Q
     NE=SIZE(Phi,1);NC=SIZE(Phi,3);NL=SIZE(Phi,5)
     NT=SIZE(LogTemperature);NH=SIZE(ChemicalCoordinate);FailureCode=0_INT64
     IT=0;IH=0;Swap=0;UT=0.0_DP;UH=0.0_DP
+    IF(PRESENT(Indices))THEN
+      PointIdx(1:NPoints)=Indices(1:NPoints)
+    ELSE
+      DO A=1,NPoints
+        PointIdx(A)=A
+      END DO
+    END IF
 #if defined(WEAKLIB_OMP_OL)
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO PRIVATE(X,L,H) &
-    !$OMP MAP(to:T,Mu,Active) MAP(tofrom:IT,IH,UT,UH,Swap)
+    !$OMP MAP(to:T,Mu,Active,PointIdx) MAP(tofrom:IT,IH,UT,UH,Swap)
 #elif defined(WEAKLIB_OACC)
-    !$ACC PARALLEL LOOP GANG VECTOR PRIVATE(X,L,H) COPYIN(T,Mu,Active) COPY(IT,IH,UT,UH,Swap)
+    !$ACC PARALLEL LOOP GANG VECTOR PRIVATE(X,L,H) COPYIN(T,Mu,Active,PointIdx) COPY(IT,IH,UT,UH,Swap)
 #elif defined(WEAKLIB_OMP)
     !$OMP PARALLEL DO PRIVATE(X,L,H)
 #endif
     DO A=1,NPoints
-      X=A
-      IF(PRESENT(Indices))X=Indices(A)
+      X=PointIdx(A)
       IF(.NOT.Active(X))CYCLE
       IF(T(X)<=0.0_DP)CYCLE
       L=LOG(T(X));H=LOG(1.0_DP+ABS(Mu(X))/T(X))
@@ -242,10 +248,10 @@ CONTAINS
     END DO
 #if defined(WEAKLIB_OMP_OL)
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(3) PRIVATE(X,C,S,V,F,Q) &
-    !$OMP MAP(to:IT,IH,UT,UH,Swap,Active) MAP(tofrom:Phi,FailureCode)
+    !$OMP MAP(to:IT,IH,UT,UH,Swap,Active,PointIdx) MAP(tofrom:Phi,FailureCode)
 #elif defined(WEAKLIB_OACC)
     !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(3) PRIVATE(X,C,S,V,F,Q) &
-    !$ACC COPYIN(IT,IH,UT,UH,Swap,Active) COPY(Phi,FailureCode)
+    !$ACC COPYIN(IT,IH,UT,UH,Swap,Active,PointIdx) COPY(Phi,FailureCode)
 #elif defined(WEAKLIB_OMP)
     !$OMP PARALLEL DO COLLAPSE(3) PRIVATE(X,C,S,V,F,Q)
 #endif
@@ -253,8 +259,7 @@ CONTAINS
     DO J=1,NE
     DO I=1,NE
       IF(I>J)CYCLE
-      X=A
-      IF(PRESENT(Indices))X=Indices(A)
+      X=PointIdx(A)
       Phi(I,J,:,X,:)=0.0_DP
       IF(.NOT.Active(X))CYCLE
       IF(IT(X)==0)THEN
@@ -293,22 +298,28 @@ CONTAINS
     REAL(DP), INTENT(INOUT) :: Phi(:,:,:,:)
     REAL(DP),INTENT(IN) :: MagnitudeScale
     INTEGER(INT64), INTENT(OUT) :: FailureCode
-    INTEGER :: IT(SIZE(T)),IH(SIZE(T)),Swap(SIZE(T)),A,X,I,J,C,S,NE,NT,NH,NC,NL
+    INTEGER :: IT(SIZE(T)),IH(SIZE(T)),Swap(SIZE(T)),PointIdx(NPoints),A,X,I,J,C,S,NE,NT,NH,NC,NL
     REAL(DP) :: UT(SIZE(T)),UH(SIZE(T)),L,H,V(4),F,Q,Eta,Xp,Xm,OccP,OccM,Z,Native,LogScale
     NE=SIZE(Phi,1);NC=4;NL=1
     NT=SIZE(LogTemperature);NH=SIZE(ChemicalCoordinate);FailureCode=0_INT64
     IT=0;IH=0;Swap=0;UT=0.0_DP;UH=0.0_DP
+    IF(PRESENT(Indices))THEN
+      PointIdx(1:NPoints)=Indices(1:NPoints)
+    ELSE
+      DO A=1,NPoints
+        PointIdx(A)=A
+      END DO
+    END IF
 #if defined(WEAKLIB_OMP_OL)
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO PRIVATE(X,L,H) &
-    !$OMP MAP(to:T,Mu,Active) MAP(tofrom:IT,IH,UT,UH,Swap)
+    !$OMP MAP(to:T,Mu,Active,PointIdx) MAP(tofrom:IT,IH,UT,UH,Swap)
 #elif defined(WEAKLIB_OACC)
-    !$ACC PARALLEL LOOP GANG VECTOR PRIVATE(X,L,H) COPYIN(T,Mu,Active) COPY(IT,IH,UT,UH,Swap)
+    !$ACC PARALLEL LOOP GANG VECTOR PRIVATE(X,L,H) COPYIN(T,Mu,Active,PointIdx) COPY(IT,IH,UT,UH,Swap)
 #elif defined(WEAKLIB_OMP)
     !$OMP PARALLEL DO PRIVATE(X,L,H)
 #endif
     DO A=1,NPoints
-      X=A
-      IF(PRESENT(Indices))X=Indices(A)
+      X=PointIdx(A)
       IF(.NOT.Active(X))CYCLE
       IF(T(X)<=0.0_DP)CYCLE
       L=LOG(T(X));H=LOG(1.0_DP+ABS(Mu(X))/T(X))
@@ -321,10 +332,10 @@ CONTAINS
     END DO
 #if defined(WEAKLIB_OMP_OL)
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(3) PRIVATE(X,C,S,V,F,Q,Eta,Xp,Xm,OccP,OccM,Z,Native,LogScale) &
-    !$OMP MAP(to:IT,IH,UT,UH,Swap,Active) MAP(tofrom:Phi,FailureCode)
+    !$OMP MAP(to:T,Mu,IT,IH,UT,UH,Swap,Active,PointIdx) MAP(tofrom:Phi,FailureCode)
 #elif defined(WEAKLIB_OACC)
     !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(3) PRIVATE(X,C,S,V,F,Q,Eta,Xp,Xm,OccP,OccM,Z,Native,LogScale) &
-    !$ACC COPYIN(IT,IH,UT,UH,Swap,Active) COPY(Phi,FailureCode)
+    !$ACC COPYIN(T,Mu,IT,IH,UT,UH,Swap,Active,PointIdx) COPY(Phi,FailureCode)
 #elif defined(WEAKLIB_OMP)
     !$OMP PARALLEL DO COLLAPSE(3) PRIVATE(X,C,S,V,F,Q,Eta,Xp,Xm,OccP,OccM,Z,Native,LogScale)
 #endif
@@ -332,8 +343,7 @@ CONTAINS
     DO J=1,NE
     DO I=1,NE
       IF(I>J)CYCLE
-      X=A
-      IF(PRESENT(Indices))X=Indices(A)
+      X=PointIdx(A)
       Phi(I,J,:,X)=0.0_DP
       IF(.NOT.Active(X))CYCLE
       IF(IT(X)==0)THEN

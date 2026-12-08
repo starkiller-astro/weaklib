@@ -1633,6 +1633,11 @@ CONTAINS
   CONTAINS
 
     PURE FUNCTION DividedDifferenceSeries( z, H_1, H_2, H_3, H_4 ) RESULT( res )
+#if defined(WEAKLIB_OMP_OL)
+      !$OMP DECLARE TARGET
+#elif defined(WEAKLIB_OACC)
+      !$ACC ROUTINE SEQ
+#endif
       REAL(DP), INTENT(IN) :: z, H_1, H_2, H_3, H_4
       REAL(DP) :: res, z2
 

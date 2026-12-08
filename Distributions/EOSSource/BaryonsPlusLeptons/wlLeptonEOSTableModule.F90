@@ -97,6 +97,14 @@ MODULE wlLeptonEOSTableModule
     REAL(DP) :: mindens
     REAL(DP) :: maxdens
 
+    ! Precomputed log10 grid bounds and uniform log10 spacings for table lookup
+    REAL(DP) :: Log10MinTemp = 0.0_DP
+    REAL(DP) :: Log10TempStep = 0.0_DP
+    REAL(DP) :: Log10MinDens = 0.0_DP
+    REAL(DP) :: Log10DensStep = 0.0_DP
+    REAL(DP) :: Log10PairTempMin = 0.0_DP
+    REAL(DP) :: Log10PairTempSpan = 0.0_DP
+
     REAL(DP) :: lepton_mass ! To distinguish electrons and muons
     ! Internal energy quantities use the existing runtime MeV-to-erg
     ! conversion, keeping API units unchanged. The gas itself uses the
@@ -114,6 +122,7 @@ MODULE wlLeptonEOSTableModule
   PUBLIC InitializePairSymmetricExtension
   PUBLIC ComputeClassicalPairScales
   PUBLIC InterpolatePairScale
+  PUBLIC InterpolatePairScalesValues
   PUBLIC PairDegeneracyFromScale
   PUBLIC psi0, dpsi0, ddpsi0
   PUBLIC psi1, dpsi1, ddpsi1
@@ -415,6 +424,13 @@ CONTAINS
     dLogT = ( LOG10(HelmTable % maxtemp) - LogTMin ) &
             / REAL( nPairExtensionPoints - 1, DP )
 
+    HelmTable % Log10MinTemp  = LogTMin
+    HelmTable % Log10TempStep = ( LOG10( HelmTable % maxtemp ) - LogTMin ) &
+                                / REAL( HelmTable % nPointsTemp - 1, DP )
+    HelmTable % Log10MinDens  = LOG10( HelmTable % mindens )
+    HelmTable % Log10DensStep = ( LOG10( HelmTable % maxdens ) - HelmTable % Log10MinDens ) &
+                                / REAL( HelmTable % nPointsDen - 1, DP )
+
     CALL ComputeGaussLegendreRule &
            ( nPairQuadraturePoints, Nodes, Weights )
 
@@ -431,6 +447,10 @@ CONTAINS
              ( HelmTable%PairTemperature(iT), HelmTable%lepton_mass, HelmTable%ThermalConstant, Nodes, Weights, &
                HelmTable%PairDensitySeries(:,:,iT) )
     END DO
+
+    HelmTable % Log10PairTempMin  = LOG10( HelmTable % PairTemperature(1) )
+    HelmTable % Log10PairTempSpan = LOG10( HelmTable % PairTemperature(nPairExtensionPoints) ) &
+                                    - HelmTable % Log10PairTempMin
 
     CALL InitializeFreeEnergyDepartureTable( HelmTable )
 
@@ -611,6 +631,87 @@ CONTAINS
     MagnitudeScale = EXP( LogScaleValue )
     jT_Option = jT
   END SUBROUTINE InterpolatePairScale
+
+  ! Fused first-order pair-scale interpolation returning (A0, LogA0, LA1) and
+  ! (P0, LogP0, LP1) in one pass, sharing grid lookup, log(T) ratios, Boltzmann
+  ! factors, and Hermite basis evaluations while omitting unused 2nd derivatives.
+  SUBROUTINE InterpolatePairScalesValues &
+    ( HelmTable, Temperature, jT_Out, A0, LogA0, LA1, P0, LogP0, LP1 )
+#if defined(WEAKLIB_OMP_OL)
+    !$OMP DECLARE TARGET
+#elif defined(WEAKLIB_OACC)
+    !$ACC ROUTINE SEQ
+#endif
+    TYPE(HelmTableType), INTENT(IN)  :: HelmTable
+    REAL(DP),            INTENT(IN)  :: Temperature
+    INTEGER,             INTENT(OUT) :: jT_Out
+    REAL(DP),            INTENT(OUT) :: A0, LogA0, LA1, P0, LogP0, LP1
+
+    INTEGER  :: jT, nT
+    REAL(DP) :: dT, dT2, x, y, a, a0_n, a1_n, T0, T1, T0sq, T1sq
+    REAL(DP) :: p0x, p0y, p1x, p1y, p2x, p2y
+    REAL(DP) :: dp0x, dp0y, dp1x, dp1y, dp2x, dp2y
+    REAL(DP) :: f0, f1, m0, m1, q0, q1, val, hx
+
+    nT = SIZE( HelmTable % PairTemperature )
+    IF( HelmTable % Log10PairTempSpan > 0.0_DP )THEN
+      jT = INT( ( LOG10(Temperature) - HelmTable % Log10PairTempMin ) &
+                / HelmTable % Log10PairTempSpan * REAL(nT - 1, DP) ) + 1
+    ELSE
+      jT = INT( ( LOG10(Temperature) - LOG10(HelmTable % PairTemperature(1)) ) &
+                / ( LOG10(HelmTable % PairTemperature(nT)) - LOG10(HelmTable % PairTemperature(1)) ) &
+                * REAL(nT - 1, DP) ) + 1
+    END IF
+    jT = MAX( 1, MIN( jT, nT - 1 ) )
+
+    T0   = HelmTable % PairTemperature(jT)
+    T1   = HelmTable % PairTemperature(jT+1)
+    T0sq = T0 * T0
+    T1sq = T1 * T1
+    dT   = LOG( T1 / T0 )
+    dT2  = dT * dT
+    x    = MAX( 0.0_DP, MIN( LOG(Temperature / T0) / dT, 1.0_DP ) )
+    y    = 1.0_DP - x
+
+    a    = HelmTable % lepton_mass / ( HelmTable % ThermalConstant * Temperature )
+    a0_n = HelmTable % lepton_mass / ( HelmTable % ThermalConstant * T0 )
+    a1_n = HelmTable % lepton_mass / ( HelmTable % ThermalConstant * T1 )
+
+    p0x  = psi0(x);  p0y  = psi0(y)
+    p1x  = dT  * psi1(x);  p1y  = dT  * psi1(y)
+    p2x  = dT2 * psi2(x);  p2y  = dT2 * psi2(y)
+    dp0x = dpsi0(x) / dT;  dp0y = dpsi0(y) / dT
+    dp1x = dpsi1(x);       dp1y = dpsi1(y)
+    dp2x = dT  * dpsi2(x); dp2y = dT  * dpsi2(y)
+
+    ! PairLogA0
+    f0 = HelmTable % PairLogA0(jT)   + a0_n
+    f1 = HelmTable % PairLogA0(jT+1) + a1_n
+    m0 = T0 * HelmTable % PairDLogA0dT(jT)   - a0_n
+    m1 = T1 * HelmTable % PairDLogA0dT(jT+1) - a1_n
+    q0 = T0sq * HelmTable % PairD2LogA0dT2(jT)   + T0 * HelmTable % PairDLogA0dT(jT)   + a0_n
+    q1 = T1sq * HelmTable % PairD2LogA0dT2(jT+1) + T1 * HelmTable % PairDLogA0dT(jT+1) + a1_n
+    val   = p0x * f0 + p0y * f1 + ( p1x * m0 - p1y * m1 ) + ( p2x * q0 + p2y * q1 )
+    hx    = ( dp0x * f0 - dp0y * f1 ) + ( dp1x * m0 + dp1y * m1 ) + ( dp2x * q0 - dp2y * q1 )
+    LA1   = ( hx + a ) / Temperature
+    LogA0 = val - a
+    A0    = EXP( LogA0 )
+
+    ! PairLogP0
+    f0 = HelmTable % PairLogP0(jT)   + a0_n
+    f1 = HelmTable % PairLogP0(jT+1) + a1_n
+    m0 = T0 * HelmTable % PairDLogP0dT(jT)   - a0_n
+    m1 = T1 * HelmTable % PairDLogP0dT(jT+1) - a1_n
+    q0 = T0sq * HelmTable % PairD2LogP0dT2(jT)   + T0 * HelmTable % PairDLogP0dT(jT)   + a0_n
+    q1 = T1sq * HelmTable % PairD2LogP0dT2(jT+1) + T1 * HelmTable % PairDLogP0dT(jT+1) + a1_n
+    val   = p0x * f0 + p0y * f1 + ( p1x * m0 - p1y * m1 ) + ( p2x * q0 + p2y * q1 )
+    hx    = ( dp0x * f0 - dp0y * f1 ) + ( dp1x * m0 + dp1y * m1 ) + ( dp2x * q0 - dp2y * q1 )
+    LP1   = ( hx + a ) / Temperature
+    LogP0 = val - a
+    P0    = EXP( LogP0 )
+
+    jT_Out = jT
+  END SUBROUTINE InterpolatePairScalesValues
 
   ! Quintic Hermite polynomial basis functions and derivatives (Timmes).
   REAL(DP) FUNCTION psi0(z)

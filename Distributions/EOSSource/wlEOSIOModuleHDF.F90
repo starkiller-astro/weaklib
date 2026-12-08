@@ -855,6 +855,12 @@ CONTAINS
         HelmTable % maxtemp = min_max_helm(2)
         HelmTable % mindens = min_max_helm(3)
         HelmTable % maxdens = min_max_helm(4)
+        HelmTable % Log10MinTemp = LOG10( HelmTable % mintemp )
+        HelmTable % Log10TempStep = ( LOG10( HelmTable % maxtemp ) - HelmTable % Log10MinTemp ) &
+                                    / REAL( HelmTable % nPointsTemp - 1, dp )
+        HelmTable % Log10MinDens = LOG10( HelmTable % mindens )
+        HelmTable % Log10DensStep = ( LOG10( HelmTable % maxdens ) - HelmTable % Log10MinDens ) &
+                                    / REAL( HelmTable % nPointsDen - 1, dp )
         CALL AllocateHelmholtzTable(HelmTable, helm_dims)
     END IF
 
@@ -876,6 +882,11 @@ CONTAINS
 
     i_count = SIZE( HelmTable % PairTemperature )
     CALL MPI_BCAST( HelmTable % PairTemperature, i_count, MPI_DOUBLE_PRECISION, rootproc, COMMUNICATOR, ierr )
+    IF ( myid /= rootproc ) THEN
+        HelmTable % Log10PairTempMin  = LOG10( HelmTable % PairTemperature(1) )
+        HelmTable % Log10PairTempSpan = LOG10( HelmTable % PairTemperature(i_count) ) &
+                                        - HelmTable % Log10PairTempMin
+    END IF
     CALL MPI_BCAST( HelmTable % PairLogP0, i_count, MPI_DOUBLE_PRECISION, rootproc, COMMUNICATOR, ierr )
     CALL MPI_BCAST( HelmTable % PairDLogP0dT, i_count, MPI_DOUBLE_PRECISION, rootproc, COMMUNICATOR, ierr )
     CALL MPI_BCAST( HelmTable % PairD2LogP0dT2, i_count, MPI_DOUBLE_PRECISION, rootproc, COMMUNICATOR, ierr )
@@ -1388,7 +1399,7 @@ CONTAINS
     INTEGER, INTENT(in)                             :: myid ! rank of each processor (MPI)
     TYPE(EquationOfState4DTableType), INTENT(inout) :: EOSTable
     INTEGER, DIMENSION(4)                           :: nPoints
-    INTEGER, DIMENSION(26)                          :: buffer
+    INTEGER, DIMENSION(29)                          :: buffer
     INTEGER                                         :: nStates, nVariables, i
     INTEGER                                         :: i_count
     INTEGER                                         :: charlen
@@ -1422,6 +1433,9 @@ CONTAINS
     buffer(24) = EOSTable % TS % Indices % iT
     buffer(25) = EOSTable % TS % Indices % iYe
     buffer(26) = EOSTable % TS % Indices % iYm
+    buffer(27) = EOSTable % DV % Indices % iMuonChemicalPotential
+    buffer(28) = EOSTable % DV % Indices % iProtonEffMass
+    buffer(29) = EOSTable % DV % Indices % iNeutronEffMass
 
     END IF
 
@@ -1460,6 +1474,9 @@ CONTAINS
     EOSTable % TS % Indices % iT                         = buffer(24)
     EOSTable % TS % Indices % iYe                        = buffer(25)
     EOSTable % TS % Indices % iYm                        = buffer(26)
+    EOSTable % DV % Indices % iMuonChemicalPotential     = buffer(27)
+    EOSTable % DV % Indices % iProtonEffMass             = buffer(28)
+    EOSTable % DV % Indices % iNeutronEffMass            = buffer(29)
 
     END IF
 

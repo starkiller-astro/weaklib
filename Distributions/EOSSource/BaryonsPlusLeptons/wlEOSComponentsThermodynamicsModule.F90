@@ -1,8 +1,9 @@
 MODULE wlEOSComponentsThermodynamicsModule
 
   USE wlKindModule, ONLY: dp
+  USE wlEosConstantsModule, ONLY: asol, kmev, ergmev, rmu
   USE wlLeptonEOSTableModule, ONLY: HelmTableType
-  USE wlLeptonPhotonGasEOS, ONLY: GetPhotonLeptonGasEOS
+  USE wlLeptonPhotonGasEOS, ONLY: EvaluateLeptonGasPES
   USE wlInterpolationUtilitiesModule, ONLY: &
     GetIndexAndDelta_Log, GetIndexAndDelta_Lin, &
     LinearInterp3D_3DArray_Point, LinearInterpDeriv_Array_Point
@@ -39,11 +40,12 @@ CONTAINS
     REAL(dp), INTENT(out), OPTIONAL :: dEdD_Option, dEdT_Option
 
     REAL(dp) :: Yp, YeNodes(2), YmNodes(2), dD, dT, dYp, aD, aT, aYp
-    REAL(dp) :: P_lp, E_lp, S_lp
+    REAL(dp) :: D_node, T_node, prad, erad, srad
+    REAL(dp) :: P_el, E_el, S_el, P_mu, E_mu, S_mu, P_lp, E_lp, S_lp
     REAL(dp) :: LeptonEPS(2,2,2,3)
     REAL(dp) :: dPdD, dPdT, dEdD, dEdT, AdiabaticIndex
     INTEGER :: iD, iT, iYp, iPlane, iD_l, iY_l
-    LOGICAL :: NeedDerivatives
+    LOGICAL :: NeedDerivatives, ZeroMuon
 
     Yp = Ye+Ym
     CALL GetIndexAndDelta_Log( D, Ds, iD, dD )
@@ -52,15 +54,30 @@ CONTAINS
 
     YeNodes = Yps(iYp:iYp+1)*(Ye/Yp)
     YmNodes = Yps(iYp:iYp+1)*(Ym/Yp)
+    ZeroMuon = ( Ym == 0.0_dp )
 
     ! E and S are stored as logarithms of shifted baryon quantities;
     ! pressure is stored linearly. Form Log10(Total) directly in LeptonEPS.
+    ! Photon gas is independent of (Ye, Ym) and zero-Ym muon gas is independent
+    ! of iY_l; hoist both out of the iY_l loop while keeping exact addition order.
     DO iPlane = 1, 2
+      T_node = Ts(iT+iPlane-1)
+      prad   = asol / 3.0_dp * T_node * T_node * T_node * T_node
       DO iD_l = 1, 2
+        D_node = Ds(iD+iD_l-1)
+        erad   = 3.0_dp * prad / D_node
+        srad   = ( prad / D_node + erad ) / T_node / ( kmev * ergmev / rmu )
+        IF( ZeroMuon )THEN
+          CALL EvaluateLeptonGasPES( HelmTableMuons, T_node, D_node, 0.0_dp, P_mu, E_mu, S_mu )
+        END IF
         DO iY_l = 1, 2
-          CALL GetPhotonLeptonGasEOS &
-                 ( Ds(iD+iD_l-1), Ts(iT+iPlane-1), YeNodes(iY_l), YmNodes(iY_l), &
-                   HelmTableElectrons, HelmTableMuons, P_lp, E_lp, S_lp )
+          CALL EvaluateLeptonGasPES( HelmTableElectrons, T_node, D_node, YeNodes(iY_l), P_el, E_el, S_el )
+          IF( .NOT. ZeroMuon )THEN
+            CALL EvaluateLeptonGasPES( HelmTableMuons, T_node, D_node, YmNodes(iY_l), P_mu, E_mu, S_mu )
+          END IF
+          P_lp = ( prad + P_el ) + P_mu
+          E_lp = ( erad + E_el ) + E_mu
+          S_lp = ( srad + S_el ) + S_mu
           LeptonEPS(iD_l, iPlane, iY_l, 1) = LOG10( 10.0_dp**Es(iD+iD_l-1, iT+iPlane-1, iYp+iY_l-1) + E_lp )
           LeptonEPS(iD_l, iPlane, iY_l, 2) = LOG10( Ps(iD+iD_l-1, iT+iPlane-1, iYp+iY_l-1) + P_lp )
           LeptonEPS(iD_l, iPlane, iY_l, 3) = LOG10( 10.0_dp**Ss(iD+iD_l-1, iT+iPlane-1, iYp+iY_l-1) + S_lp )

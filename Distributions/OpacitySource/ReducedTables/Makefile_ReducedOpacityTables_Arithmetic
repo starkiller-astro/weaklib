@@ -30,7 +30,7 @@ endif
 
 ifneq ($(strip $(FCOMP)),)
 wlLeptonicOpacityTableModule.o wlChargedLeptonScatteringTableModule.o wlLeptonicOpacityTableIOModule.o: %.o: %.F90
-	$(FCOMP) $(FFLAGS) $(filter-out -qrealsize=8,$(F90FLAGS)) $(DEFINES) $(WL_TABLE_FP_FLAGS) $< -o $@
+	$(FCOMP) $(FFLAGS) $(filter-out -qrealsize=8,$(f90FLAGS) $(F90FLAGS)) $(DEFINES) $(WL_TABLE_FP_FLAGS) $< -o $@
 else
 wlLeptonicOpacityTableModule.o wlChargedLeptonScatteringTableModule.o wlLeptonicOpacityTableIOModule.o: %.o: %.F90
 	$(FORTRAN) -c $(DEFINES) $(FLAGS) $(INCLUDE) $(SUFFIX_f90) $(WL_TABLE_FP_FLAGS) $< -o $@

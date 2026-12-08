@@ -203,21 +203,21 @@ CONTAINS
       CheckInputError = 11
     ELSE IF ( D < MinD .OR. D > MaxD ) THEN
       CheckInputError = 01
-#if EOS_DEBUG
+#if EOS_DEBUG && !defined(WEAKLIB_OMP_OL) && !defined(WEAKLIB_OACC)
       WRITE(*,*) 'ComputeTemperature ERROR 01'
       WRITE(*,*) 'input D, E/P/S, Y :', D, X, Y
       WRITE(*,*) 'Table Min/Max D:', MinD, MaxD
 #endif
     ELSE IF ( X < MinX .OR. X > MaxX ) THEN
       CheckInputError = 02
-#if EOS_DEBUG
+#if EOS_DEBUG && !defined(WEAKLIB_OMP_OL) && !defined(WEAKLIB_OACC)
       WRITE(*,*) 'ComputeTemperature ERROR 02'
       WRITE(*,*) 'input D, E/P/S, Y :', D, X, Y
       WRITE(*,*) 'Table Min/Max E/P/S:', MinX, MaxX
 #endif
     ELSE IF ( Y < MinY .OR. Y > MaxY ) THEN
       CheckInputError = 03
-#if EOS_DEBUG
+#if EOS_DEBUG && !defined(WEAKLIB_OMP_OL) && !defined(WEAKLIB_OACC)
       WRITE(*,*) 'ComputeTemperature ERROR 03'
       WRITE(*,*) 'input D, E/P/S, Y :', D, X, Y
       WRITE(*,*) 'Table Min/Max Y:', MinY, MaxY
