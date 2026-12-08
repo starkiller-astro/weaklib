@@ -419,7 +419,8 @@ CONTAINS
 
       IF( UseFermiPair )THEN
         CALL EvaluateFermiPairFreeEnergy &
-               ( HelmTable, temp, nNet, A0, LA1, LA2, P0, LP1, LP2, AnalyticPotential )
+               ( HelmTable, temp, nNet, A0, LA1, LA2, P0, LP1, LP2, &
+                 ComputeSecondDerivatives, AnalyticPotential )
       ELSE IF( NeedFermiPair )THEN
         AnalyticPotential = ReferenceFreeEnergy
       END IF
@@ -539,10 +540,10 @@ CONTAINS
 
   END SUBROUTINE EvaluateLeptonGasEOS
 
-  ! Factored 6x6 biquintic Hermite contraction over the precomputed departure
-  ! table HelmTable%FreeEnergyDeparture(1:9, iat:iat+1, jat:jat+1).
-  ! Contracts the temperature basis first (c0, c1, and optionally c2), then
-  ! contracts density weights (wd, dwd, and optionally ddwd).
+  ! Direct 2x2 block-by-block biquintic Hermite contraction over the precomputed
+  ! departure table HelmTable%FreeEnergyDeparture(1:9, iat:iat+1, jat:jat+1).
+  ! Accumulates directly from table memory without materializing a 6x6 (36-double)
+  ! register array, reducing per-thread GPU register pressure on AMD and NVIDIA.
   SUBROUTINE EvaluateDepartureHermite &
     ( HelmTable, temp, din, ComputeSecondDerivatives, &
       iat, jat, free, df_d, df_t, df_tt, df_dt, df_dd )
@@ -560,9 +561,9 @@ CONTAINS
 
     REAL(DP) :: smallt, smalld, hight, highd, tstp, dstp
     REAL(DP) :: xt, xd, mxt, mxd, dtj, dt2j, dtij, dt2ij, ddi, dd2i, ddii, dd2ii
-    REAL(DP) :: wt(6), dwt(6), ddwt(6), wd(6), dwd(6), ddwd(6)
-    REAL(DP) :: C(6,6), c0(6), c1(6), c2(6)
-    INTEGER  :: a
+    REAL(DP) :: wt(2,3), dwt(2,3), ddwt(2,3), wd(2,3), dwd(2,3), ddwd(2,3)
+    REAL(DP) :: b00, b10, b01, b11, t0_0, t0_1, t1_0, t1_1, t2_0, t2_1
+    INTEGER  :: kD, kT, iDeriv
 
     smallt = HelmTable % mintemp
     smalld = HelmTable % mindens
@@ -589,89 +590,94 @@ CONTAINS
     mxt = 1.0_dp - xt
     mxd = 1.0_dp - xd
 
-    ! Basis vectors ordered as (0, 0m, 1, 1m, 2, 2m) matching C(row=d, col=t).
-    wt(1)  =  psi0(xt)
-    wt(2)  =  psi0(mxt)
-    wt(3)  =  psi1(xt)  * dtj
-    wt(4)  = -psi1(mxt) * dtj
-    wt(5)  =  psi2(xt)  * dt2j
-    wt(6)  =  psi2(mxt) * dt2j
+    wt(1,1) =  psi0(xt)
+    wt(2,1) =  psi0(mxt)
+    wt(1,2) =  psi1(xt)  * dtj
+    wt(2,2) = -psi1(mxt) * dtj
+    wt(1,3) =  psi2(xt)  * dt2j
+    wt(2,3) =  psi2(mxt) * dt2j
 
-    wd(1)  =  psi0(xd)
-    wd(2)  =  psi0(mxd)
-    wd(3)  =  psi1(xd)  * ddi
-    wd(4)  = -psi1(mxd) * ddi
-    wd(5)  =  psi2(xd)  * dd2i
-    wd(6)  =  psi2(mxd) * dd2i
+    wd(1,1) =  psi0(xd)
+    wd(2,1) =  psi0(mxd)
+    wd(1,2) =  psi1(xd)  * ddi
+    wd(2,2) = -psi1(mxd) * ddi
+    wd(1,3) =  psi2(xd)  * dd2i
+    wd(2,3) =  psi2(mxd) * dd2i
 
-    dwt(1) =  dpsi0(xt)  * dtij
-    dwt(2) = -dpsi0(mxt) * dtij
-    dwt(3) =  dpsi1(xt)
-    dwt(4) =  dpsi1(mxt)
-    dwt(5) =  dpsi2(xt)  * dtj
-    dwt(6) = -dpsi2(mxt) * dtj
+    dwt(1,1) =  dpsi0(xt)  * dtij
+    dwt(2,1) = -dpsi0(mxt) * dtij
+    dwt(1,2) =  dpsi1(xt)
+    dwt(2,2) =  dpsi1(mxt)
+    dwt(1,3) =  dpsi2(xt)  * dtj
+    dwt(2,3) = -dpsi2(mxt) * dtj
 
-    dwd(1) =  dpsi0(xd)  * ddii
-    dwd(2) = -dpsi0(mxd) * ddii
-    dwd(3) =  dpsi1(xd)
-    dwd(4) =  dpsi1(mxd)
-    dwd(5) =  dpsi2(xd)  * ddi
-    dwd(6) = -dpsi2(mxd) * ddi
-
-    ! Pack FreeEnergyDeparture(1:9, iat:iat+1, jat:jat+1) into C(1:6, 1:6):
-    ! iDerivative ordering: 1=f, 2=ft, 3=ftt, 4=fd, 5=fdd, 6=fdt, 7=fddt, 8=fdtt, 9=fddtt.
-    C(1:2, 1:2) = HelmTable % FreeEnergyDeparture(1, iat:iat+1, jat:jat+1)
-    C(1:2, 3:4) = HelmTable % FreeEnergyDeparture(2, iat:iat+1, jat:jat+1)
-    C(1:2, 5:6) = HelmTable % FreeEnergyDeparture(3, iat:iat+1, jat:jat+1)
-    C(3:4, 1:2) = HelmTable % FreeEnergyDeparture(4, iat:iat+1, jat:jat+1)
-    C(5:6, 1:2) = HelmTable % FreeEnergyDeparture(5, iat:iat+1, jat:jat+1)
-    C(3:4, 3:4) = HelmTable % FreeEnergyDeparture(6, iat:iat+1, jat:jat+1)
-    C(5:6, 3:4) = HelmTable % FreeEnergyDeparture(7, iat:iat+1, jat:jat+1)
-    C(3:4, 5:6) = HelmTable % FreeEnergyDeparture(8, iat:iat+1, jat:jat+1)
-    C(5:6, 5:6) = HelmTable % FreeEnergyDeparture(9, iat:iat+1, jat:jat+1)
-
-    DO a = 1, 6
-      c0(a) = C(a,1)*wt(1)  + C(a,2)*wt(2)  + C(a,3)*wt(3)  &
-            + C(a,4)*wt(4)  + C(a,5)*wt(5)  + C(a,6)*wt(6)
-      c1(a) = C(a,1)*dwt(1) + C(a,2)*dwt(2) + C(a,3)*dwt(3) &
-            + C(a,4)*dwt(4) + C(a,5)*dwt(5) + C(a,6)*dwt(6)
-    END DO
-
-    free = wd(1)*c0(1)  + wd(2)*c0(2)  + wd(3)*c0(3)  + wd(4)*c0(4)  + wd(5)*c0(5)  + wd(6)*c0(6)
-    df_d = dwd(1)*c0(1) + dwd(2)*c0(2) + dwd(3)*c0(3) + dwd(4)*c0(4) + dwd(5)*c0(5) + dwd(6)*c0(6)
-    df_t = wd(1)*c1(1)  + wd(2)*c1(2)  + wd(3)*c1(3)  + wd(4)*c1(4)  + wd(5)*c1(5)  + wd(6)*c1(6)
+    dwd(1,1) =  dpsi0(xd)  * ddii
+    dwd(2,1) = -dpsi0(mxd) * ddii
+    dwd(1,2) =  dpsi1(xd)
+    dwd(2,2) =  dpsi1(mxd)
+    dwd(1,3) =  dpsi2(xd)  * ddi
+    dwd(2,3) = -dpsi2(mxd) * ddi
 
     IF( ComputeSecondDerivatives )THEN
       dt2ij = HelmTable % dt2i(jat)
       dd2ii = HelmTable % dd2i(iat)
 
-      ddwt(1) =  ddpsi0(xt)  * dt2ij
-      ddwt(2) =  ddpsi0(mxt) * dt2ij
-      ddwt(3) =  ddpsi1(xt)  * dtij
-      ddwt(4) = -ddpsi1(mxt) * dtij
-      ddwt(5) =  ddpsi2(xt)
-      ddwt(6) =  ddpsi2(mxt)
+      ddwt(1,1) =  ddpsi0(xt)  * dt2ij
+      ddwt(2,1) =  ddpsi0(mxt) * dt2ij
+      ddwt(1,2) =  ddpsi1(xt)  * dtij
+      ddwt(2,2) = -ddpsi1(mxt) * dtij
+      ddwt(1,3) =  ddpsi2(xt)
+      ddwt(2,3) =  ddpsi2(mxt)
 
-      ddwd(1) =  ddpsi0(xd)  * dd2ii
-      ddwd(2) =  ddpsi0(mxd) * dd2ii
-      ddwd(3) =  ddpsi1(xd)  * ddii
-      ddwd(4) = -ddpsi1(mxd) * ddii
-      ddwd(5) =  ddpsi2(xd)
-      ddwd(6) =  ddpsi2(mxd)
-
-      DO a = 1, 6
-        c2(a) = C(a,1)*ddwt(1) + C(a,2)*ddwt(2) + C(a,3)*ddwt(3) &
-              + C(a,4)*ddwt(4) + C(a,5)*ddwt(5) + C(a,6)*ddwt(6)
-      END DO
-
-      df_tt = wd(1)*c2(1)   + wd(2)*c2(2)   + wd(3)*c2(3)   + wd(4)*c2(4)   + wd(5)*c2(5)   + wd(6)*c2(6)
-      df_dt = dwd(1)*c1(1)  + dwd(2)*c1(2)  + dwd(3)*c1(3)  + dwd(4)*c1(4)  + dwd(5)*c1(5)  + dwd(6)*c1(6)
-      df_dd = ddwd(1)*c0(1) + ddwd(2)*c0(2) + ddwd(3)*c0(3) + ddwd(4)*c0(4) + ddwd(5)*c0(5) + ddwd(6)*c0(6)
-    ELSE
-      df_tt = 0.0_dp
-      df_dt = 0.0_dp
-      df_dd = 0.0_dp
+      ddwd(1,1) =  ddpsi0(xd)  * dd2ii
+      ddwd(2,1) =  ddpsi0(mxd) * dd2ii
+      ddwd(1,2) =  ddpsi1(xd)  * ddii
+      ddwd(2,2) = -ddpsi1(mxd) * ddii
+      ddwd(1,3) =  ddpsi2(xd)
+      ddwd(2,3) =  ddpsi2(mxd)
     END IF
+
+    free  = 0.0_dp
+    df_d  = 0.0_dp
+    df_t  = 0.0_dp
+    df_tt = 0.0_dp
+    df_dt = 0.0_dp
+    df_dd = 0.0_dp
+
+    DO kT = 1, 3
+      DO kD = 1, 3
+        ! Map (kD, kT) in {1,2,3}^2 to FreeEnergyDeparture index 1..9 without a
+        ! static PARAMETER array (Cray CCE OpenMP offload rejects static arrays
+        ! inside DECLARE TARGET): 1=f, 2=ft, 3=ftt, 4=fd, 5=fdd, 6=fdt, 7=fddt,
+        ! 8=fdtt, 9=fddtt.
+        IF( kD == 1 )THEN
+          iDeriv = kT
+        ELSE
+          iDeriv = 2 + 2*kT + (kD - 2)
+        END IF
+        b00 = HelmTable % FreeEnergyDeparture(iDeriv, iat,   jat  )
+        b10 = HelmTable % FreeEnergyDeparture(iDeriv, iat+1, jat  )
+        b01 = HelmTable % FreeEnergyDeparture(iDeriv, iat,   jat+1)
+        b11 = HelmTable % FreeEnergyDeparture(iDeriv, iat+1, jat+1)
+
+        t0_0 = b00 * wt(1,kT)  + b01 * wt(2,kT)
+        t0_1 = b10 * wt(1,kT)  + b11 * wt(2,kT)
+        t1_0 = b00 * dwt(1,kT) + b01 * dwt(2,kT)
+        t1_1 = b10 * dwt(1,kT) + b11 * dwt(2,kT)
+
+        free = free + wd(1,kD)  * t0_0 + wd(2,kD)  * t0_1
+        df_d = df_d + dwd(1,kD) * t0_0 + dwd(2,kD) * t0_1
+        df_t = df_t + wd(1,kD)  * t1_0 + wd(2,kD)  * t1_1
+
+        IF( ComputeSecondDerivatives )THEN
+          t2_0  = b00 * ddwt(1,kT) + b01 * ddwt(2,kT)
+          t2_1  = b10 * ddwt(1,kT) + b11 * ddwt(2,kT)
+          df_tt = df_tt + wd(1,kD)   * t2_0 + wd(2,kD)   * t2_1
+          df_dt = df_dt + dwd(1,kD)  * t1_0 + dwd(2,kD)  * t1_1
+          df_dd = df_dd + ddwd(1,kD) * t0_0 + ddwd(2,kD) * t0_1
+        END IF
+      END DO
+    END DO
 
   END SUBROUTINE EvaluateDepartureHermite
 
@@ -1002,9 +1008,12 @@ CONTAINS
   END SUBROUTINE InterpolatePairDensitySeries
 
   ! Regular Fermi pair free-energy expansion using pre-interpolated (A0, P0) scales.
+  ! Keeps only the 7 zeroth-order series values live across the scalar Newton loop,
+  ! evaluating temperature derivatives on the fly to reduce GPU register pressure.
   ! Caller guarantees A0 > TINY(1.0_DP).
   SUBROUTINE EvaluateFermiPairFreeEnergy &
-    ( HelmTable, Temperature, nNet, A0, LA1, LA2, P0, LP1, LP2, Potential )
+    ( HelmTable, Temperature, nNet, A0, LA1, LA2, P0, LP1, LP2, &
+      ComputeSecondDerivatives, Potential )
 #if defined(WEAKLIB_OMP_OL)
     !$OMP DECLARE TARGET
 #elif defined(WEAKLIB_OACC)
@@ -1012,28 +1021,70 @@ CONTAINS
 #endif
     TYPE(HelmTableType), INTENT(IN) :: HelmTable
     REAL(DP), INTENT(IN) :: Temperature, nNet, A0, LA1, LA2, P0, LP1, LP2
+    LOGICAL,  INTENT(IN) :: ComputeSecondDerivatives
     TYPE(LeptonFreeEnergyType), INTENT(OUT) :: Potential
-    REAL(DP) :: Series(3,nPairDensityTerms)
+
+    REAL(DP) :: Series0(nPairDensityTerms)
+    REAL(DP) :: h, x, y, f0, f1, m0, m1, q0, q1, s1, s2
+    REAL(DP) :: p0x, p0y, p1x, p1y, p2x, p2y
+    REAL(DP) :: dp0x, dp0y, dp1x, dp1y, dp2x, dp2y
+    REAL(DP) :: ddp0x, ddp0y, ddp1x, ddp1y, ddp2x, ddp2y
     REAL(DP) :: eta, eta2, ratio, value, slope, step, power, theta, etaT
     REAL(DP) :: pressure, pressureT, pressureTT, nT, LX, LXX, c, ct, ctt
-    INTEGER :: j, iteration
+    INTEGER  :: jT, j, nTgrid, iteration
 
-    CALL InterpolatePairDensitySeries(HelmTable,Temperature,Series)
+    nTgrid = SIZE(HelmTable%PairTemperature)
+    jT = INT(LOG(Temperature/HelmTable%PairTemperature(1)) &
+             /LOG(HelmTable%PairTemperature(nTgrid)/HelmTable%PairTemperature(1))*REAL(nTgrid-1,DP))+1
+    jT = MAX(1,MIN(jT,nTgrid-1))
+    h = LOG(HelmTable%PairTemperature(jT+1)/HelmTable%PairTemperature(jT))
+    x = MAX(0.0_DP,MIN(LOG(Temperature/HelmTable%PairTemperature(jT))/h,1.0_DP))
+    y = 1.0_DP-x
+
+    p0x = psi0(x); p0y = psi0(y)
+    p1x = h*psi1(x); p1y = h*psi1(y)
+    p2x = h*h*psi2(x); p2y = h*h*psi2(y)
+
+    Series0(1) = 1.0_DP
+    DO j = 2, nPairDensityTerms
+      f0 = HelmTable%PairDensitySeries(1,j-1,jT)
+      f1 = HelmTable%PairDensitySeries(1,j-1,jT+1)
+      m0 = HelmTable%PairDensitySeries(2,j-1,jT)
+      m1 = HelmTable%PairDensitySeries(2,j-1,jT+1)
+      q0 = HelmTable%PairDensitySeries(3,j-1,jT)
+      q1 = HelmTable%PairDensitySeries(3,j-1,jT+1)
+      Series0(j) = p0x*f0+p0y*f1+(p1x*m0-p1y*m1)+(p2x*q0+p2y*q1)
+    END DO
+
     ratio = nNet/A0
     eta = ASINH(ratio)
     DO iteration = 1, 12
       eta2 = eta*eta
-      value = Series(1,nPairDensityTerms)
+      value = Series0(nPairDensityTerms)
       slope = REAL(2*nPairDensityTerms-1,DP)*value
       DO j = nPairDensityTerms-1, 1, -1
-        value = value*eta2+Series(1,j)
-        slope = slope*eta2+REAL(2*j-1,DP)*Series(1,j)
+        value = value*eta2+Series0(j)
+        slope = slope*eta2+REAL(2*j-1,DP)*Series0(j)
       END DO
       value = value*eta
       step = (value-ratio)/slope
       eta = eta-step
       IF( ABS(step) <= 8.0_DP*EPSILON(eta)*MAX(ABS(eta),TINY(eta)) ) EXIT
     END DO
+
+    dp0x = dpsi0(x)/h; dp0y = dpsi0(y)/h
+    dp1x = dpsi1(x);   dp1y = dpsi1(y)
+    dp2x = h*dpsi2(x); dp2y = h*dpsi2(y)
+    IF( ComputeSecondDerivatives )THEN
+      ddp0x = ddpsi0(x)/(h*h); ddp0y = ddpsi0(y)/(h*h)
+      ddp1x = ddpsi1(x)/h;     ddp1y = ddpsi1(y)/h
+      ddp2x = ddpsi2(x);       ddp2y = ddpsi2(y)
+    ELSE
+      ddp0x = 0.0_DP; ddp0y = 0.0_DP
+      ddp1x = 0.0_DP; ddp1y = 0.0_DP
+      ddp2x = 0.0_DP; ddp2y = 0.0_DP
+    END IF
+
     theta = HelmTable%ThermalConstant*Temperature
     LX = Temperature*LA1
     LXX = Temperature*Temperature*LA2+LX
@@ -1043,23 +1094,49 @@ CONTAINS
     nT = 0.0_DP
     power = eta
     DO j = 1, nPairDensityTerms
+      IF( j == 1 )THEN
+        s1 = 0.0_DP
+        s2 = 0.0_DP
+      ELSE
+        f0 = HelmTable%PairDensitySeries(1,j-1,jT)
+        f1 = HelmTable%PairDensitySeries(1,j-1,jT+1)
+        m0 = HelmTable%PairDensitySeries(2,j-1,jT)
+        m1 = HelmTable%PairDensitySeries(2,j-1,jT+1)
+        q0 = HelmTable%PairDensitySeries(3,j-1,jT)
+        q1 = HelmTable%PairDensitySeries(3,j-1,jT+1)
+        s1 = (dp0x*f0-dp0y*f1)+(dp1x*m0+dp1y*m1)+(dp2x*q0-dp2y*q1)
+        IF( ComputeSecondDerivatives )THEN
+          s2 = (ddp0x*f0+ddp0y*f1)+(ddp1x*m0-ddp1y*m1)+(ddp2x*q0+ddp2y*q1)
+        ELSE
+          s2 = 0.0_DP
+        END IF
+      END IF
       c = ergmev*theta*A0/REAL(2*j,DP)
-      ct = c*((1.0_DP+LX)*Series(1,j)+Series(2,j))/Temperature
-      ctt = c*((LX*LX+LX+LXX)*Series(1,j) &
-                 +(1.0_DP+2.0_DP*LX)*Series(2,j)+Series(3,j))/(Temperature*Temperature)
-      pressure = pressure+c*Series(1,j)*power*eta
+      ct = c*((1.0_DP+LX)*Series0(j)+s1)/Temperature
+      pressure = pressure+c*Series0(j)*power*eta
       pressureT = pressureT+ct*power*eta
-      pressureTT = pressureTT+ctt*power*eta
-      nT = nT+(LX*Series(1,j)+Series(2,j))*power
+      IF( ComputeSecondDerivatives )THEN
+        ctt = c*((LX*LX+LX+LXX)*Series0(j) &
+                   +(1.0_DP+2.0_DP*LX)*s1+s2)/(Temperature*Temperature)
+        pressureTT = pressureTT+ctt*power*eta
+        nT = nT+(LX*Series0(j)+s1)*power
+      END IF
       power = power*eta*eta
     END DO
-    etaT = -nT/(Temperature*slope)
-    Potential%F = nNet*ergmev*theta*eta-pressure
+
+    Potential%F  = nNet*ergmev*theta*eta-pressure
     Potential%FT = nNet*ergmev*HelmTable%ThermalConstant*eta-pressureT
-    Potential%FTT = -pressureTT+ergmev*theta*A0*slope*etaT*etaT
     Potential%Fn = ergmev*theta*eta
-    Potential%nFTn = nNet*ergmev*HelmTable%ThermalConstant*(eta+Temperature*etaT)
-    Potential%nnFnn = ergmev*theta*nNet*(ratio/slope)
+    IF( ComputeSecondDerivatives )THEN
+      etaT = -nT/(Temperature*slope)
+      Potential%FTT   = -pressureTT+ergmev*theta*A0*slope*etaT*etaT
+      Potential%nFTn  = nNet*ergmev*HelmTable%ThermalConstant*(eta+Temperature*etaT)
+      Potential%nnFnn = ergmev*theta*nNet*(ratio/slope)
+    ELSE
+      Potential%FTT   = 0.0_DP
+      Potential%nFTn  = 0.0_DP
+      Potential%nnFnn = 0.0_DP
+    END IF
 
   END SUBROUTINE EvaluateFermiPairFreeEnergy
 

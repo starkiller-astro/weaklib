@@ -94,7 +94,7 @@ CONTAINS
     REAL(dp) :: LogDs_i(2), Yps_i(2), YeNodes(2), YmNodes(2)
     REAL(dp) :: Xs_eval(2,2)
     REAL(dp) :: Plane_a(2,2,3), Plane_b(2,2,3), Plane_c(2,2,3), Plane_eval(2,2,3)
-    LOGICAL  :: IsLinearBaryon
+    LOGICAL  :: IsLinearBaryon, SavePlaneCache
 
     Yp = Ye + Ym
     Ye_over_Yp = Ye / Yp
@@ -102,7 +102,8 @@ CONTAINS
 
     T = 0.0_dp
     Error = 0
-    IF( PRESENT(PlaneCache_Option) ) PlaneCache_Option%Valid = .FALSE.
+    SavePlaneCache = PRESENT(PlaneCache_Option)
+    IF( SavePlaneCache ) PlaneCache_Option%Valid = .FALSE.
 
     LogD = LOG10( D )
 
@@ -167,7 +168,7 @@ CONTAINS
         T_a     = T_eval
         X_a     = X_eval
         f_a     = f_eval
-        Plane_a = Plane_eval
+        IF( SavePlaneCache ) Plane_a = Plane_eval
         Stage   = StageGuessHigh
         iEval   = i_a + 1
 
@@ -176,7 +177,7 @@ CONTAINS
         T_b     = T_eval
         X_b     = X_eval
         f_b     = f_eval
-        Plane_b = Plane_eval
+        IF( SavePlaneCache ) Plane_b = Plane_eval
         IF( f_a * f_b <= 0.0_dp ) EXIT
         Stage = StageBracketLow
         iEval = 1
@@ -186,7 +187,7 @@ CONTAINS
         T_a     = T_eval
         X_a     = X_eval
         f_a     = f_eval
-        Plane_a = Plane_eval
+        IF( SavePlaneCache ) Plane_a = Plane_eval
         Stage   = StageBracketHigh
         iEval   = SizeTs
 
@@ -195,7 +196,7 @@ CONTAINS
         T_b     = T_eval
         X_b     = X_eval
         f_b     = f_eval
-        Plane_b = Plane_eval
+        IF( SavePlaneCache ) Plane_b = Plane_eval
         IF( f_a * f_b <= 0.0_dp )THEN
           IF( i_b <= i_a + 1 ) EXIT
           IF( UseGuess )THEN
@@ -212,7 +213,7 @@ CONTAINS
             i_c     = MIN( MAX( 1, iT ), SizeTs - 1 )
             T_c     = T_a
             X_c     = X_a
-            Plane_c = Plane_a
+            IF( SavePlaneCache ) Plane_c = Plane_a
             IF( SizeTs - 1 < 2 )THEN
               Error = 13
 #if !defined(WEAKLIB_OMP_OL) && !defined(WEAKLIB_OACC)
@@ -241,13 +242,13 @@ CONTAINS
           T_b     = T_eval
           X_b     = X_eval
           f_b     = f_eval
-          Plane_b = Plane_eval
+          IF( SavePlaneCache ) Plane_b = Plane_eval
         ELSE
           i_a     = iEval
           T_a     = T_eval
           X_a     = X_eval
           f_a     = f_eval
-          Plane_a = Plane_eval
+          IF( SavePlaneCache ) Plane_a = Plane_eval
         END IF
         IF( i_b <= i_a + 1 ) EXIT
         i_c   = MAX( i_a + 1, ( i_a + i_b ) / 2 )
@@ -263,15 +264,15 @@ CONTAINS
             i_a     = iEval - 1
             T_a     = T_c
             X_a     = X_c
-            Plane_a = Plane_c
+            IF( SavePlaneCache ) Plane_a = Plane_c
             i_b     = iEval
             T_b     = T_eval
             X_b     = X_eval
-            Plane_b = Plane_eval
+            IF( SavePlaneCache ) Plane_b = Plane_eval
           ELSE
             T_c     = T_eval
             X_c     = X_eval
-            Plane_c = Plane_eval
+            IF( SavePlaneCache ) Plane_c = Plane_eval
           END IF
           IF( iEval >= SizeTs - 1 )THEN
             IF( d_i >= SizeTs )THEN
@@ -290,13 +291,13 @@ CONTAINS
             i_a     = iEval
             T_a     = T_eval
             X_a     = X_eval
-            Plane_a = Plane_eval
+            IF( SavePlaneCache ) Plane_a = Plane_eval
             EXIT
           ELSE
             i_b     = iEval
             T_b     = T_eval
             X_b     = X_eval
-            Plane_b = Plane_eval
+            IF( SavePlaneCache ) Plane_b = Plane_eval
           END IF
           IF( iEval <= 2 )THEN
             f_a = X - X_a

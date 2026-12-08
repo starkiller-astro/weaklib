@@ -111,7 +111,7 @@ CONTAINS
     TYPE(CombinedEOSPlaneCacheType), INTENT(in), OPTIONAL :: PlaneCache_Option
 
     REAL(dp) :: Yp, YeNodes(2), YmNodes(2), dD, dT, dYp, aD, aT, aYp
-    REAL(dp) :: LeptonEPS(2,2,2,3), LogEPS(2,2,2,3)
+    REAL(dp) :: LeptonEPS(2,2,2,3)
     REAL(dp) :: dPdD, dPdT, dEdD, dEdT, AdiabaticIndex
     INTEGER :: iD, iT, iYp, iPlane
     LOGICAL :: ReusePlanes, NeedDerivatives
@@ -147,10 +147,11 @@ CONTAINS
     END IF
 
     ! E and S are stored as logarithms of shifted baryon quantities;
-    ! pressure is stored linearly. Preserve those representations.
-    LogEPS(:,:,:,1) = LOG10(10.0_dp**Es(iD:iD+1,iT:iT+1,iYp:iYp+1)+LeptonEPS(:,:,:,1))
-    LogEPS(:,:,:,2) = LOG10(Ps(iD:iD+1,iT:iT+1,iYp:iYp+1)+LeptonEPS(:,:,:,2))
-    LogEPS(:,:,:,3) = LOG10(10.0_dp**Ss(iD:iD+1,iT:iT+1,iYp:iYp+1)+LeptonEPS(:,:,:,3))
+    ! pressure is stored linearly. Convert LeptonEPS in-place to Log10(Total)
+    ! to avoid holding a second 2x2x2x3 array in GPU registers.
+    LeptonEPS(:,:,:,1) = LOG10(10.0_dp**Es(iD:iD+1,iT:iT+1,iYp:iYp+1)+LeptonEPS(:,:,:,1))
+    LeptonEPS(:,:,:,2) = LOG10(Ps(iD:iD+1,iT:iT+1,iYp:iYp+1)+LeptonEPS(:,:,:,2))
+    LeptonEPS(:,:,:,3) = LOG10(10.0_dp**Ss(iD:iD+1,iT:iT+1,iYp:iYp+1)+LeptonEPS(:,:,:,3))
 
     NeedDerivatives = PRESENT(Gamma_Option) .OR. PRESENT(Cs_Option) &
       .OR. PRESENT(dPdD_Option) .OR. PRESENT(dPdT_Option) &
@@ -161,9 +162,9 @@ CONTAINS
       aT = 1.0_dp/(T*LOG10(Ts(iT+1)/Ts(iT)))
       aYp = LOG(10.0_dp)/(Yps(iYp+1)-Yps(iYp))
       CALL LinearInterpDeriv_Array_Point &
-             ( 1, 1, 1, dD, dT, dYp, aD, aT, aYp, OS_P, LogEPS(:,:,:,2), P, dPdD, dPdT )
+             ( 1, 1, 1, dD, dT, dYp, aD, aT, aYp, OS_P, LeptonEPS(:,:,:,2), P, dPdD, dPdT )
       CALL LinearInterpDeriv_Array_Point &
-             ( 1, 1, 1, dD, dT, dYp, aD, aT, aYp, OS_E, LogEPS(:,:,:,1), E, dEdD, dEdT )
+             ( 1, 1, 1, dD, dT, dYp, aD, aT, aYp, OS_E, LeptonEPS(:,:,:,1), E, dEdD, dEdT )
       IF( PRESENT(dPdD_Option) ) dPdD_Option = dPdD
       IF( PRESENT(dPdT_Option) ) dPdT_Option = dPdT
       IF( PRESENT(dEdD_Option) ) dEdD_Option = dEdD
@@ -175,12 +176,12 @@ CONTAINS
       END IF
     ELSE
       CALL LinearInterp3D_3DArray_Point &
-             ( 1, 1, 1, dD, dT, dYp, OS_E, LogEPS(:,:,:,1), E )
+             ( 1, 1, 1, dD, dT, dYp, OS_E, LeptonEPS(:,:,:,1), E )
       CALL LinearInterp3D_3DArray_Point &
-             ( 1, 1, 1, dD, dT, dYp, OS_P, LogEPS(:,:,:,2), P )
+             ( 1, 1, 1, dD, dT, dYp, OS_P, LeptonEPS(:,:,:,2), P )
     END IF
     CALL LinearInterp3D_3DArray_Point &
-           ( 1, 1, 1, dD, dT, dYp, OS_S, LogEPS(:,:,:,3), S )
+           ( 1, 1, 1, dD, dT, dYp, OS_S, LeptonEPS(:,:,:,3), S )
 
   END SUBROUTINE ComputeTotalEPS_CS
 
