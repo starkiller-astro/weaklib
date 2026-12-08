@@ -9,8 +9,8 @@ MODULE wlEosTemperatureCombinedInversionModule
     Index1D_Log
   USE wlLeptonEOSTableModule, ONLY: &
     HelmTableType
-  USE wlEOSComponentsThermodynamicsModule, ONLY: &
-    EvaluatePhotonLeptonEOSPlane, StoreCombinedEOSPlanes, CombinedEOSPlaneCacheType
+  USE wlLeptonPhotonGasEOS, ONLY: &
+    GetPhotonLeptonGasEOS
 
   IMPLICIT NONE
   PRIVATE
@@ -22,8 +22,8 @@ MODULE wlEosTemperatureCombinedInversionModule
   PUBLIC :: InvertTemperatureWith_DSYpYl_Guess
   PUBLIC :: InvertTemperatureWith_DSYpYl_NoGuess
 
-  ! Thermodynamic component indices in Plane(1:2, 1:2, 1:3) returned by
-  ! EvaluatePhotonLeptonEOSPlane: 1 = E, 2 = P, 3 = S.
+  ! Thermodynamic component selector for InvertTemperatureCombined:
+  ! 1 = E (log baryon table), 2 = P (linear baryon table), 3 = S (log baryon table).
   INTEGER, PARAMETER :: iPlaneE = 1
   INTEGER, PARAMETER :: iPlaneP = 2
   INTEGER, PARAMETER :: iPlaneS = 3
@@ -57,12 +57,12 @@ CONTAINS
 
 
   ! Unified combined baryon+lepton+photon temperature inversion with a single
-  ! EvaluatePhotonLeptonEOSPlane call site. Preserves exact evaluation order
+  ! GetPhotonLeptonGasEOS corner-evaluation loop. Preserves exact evaluation order
   ! for E (iVar=iPlaneE, log baryon table), P (iVar=iPlaneP, linear baryon
   ! table), and S (iVar=iPlaneS, log baryon table), with or without T_Guess.
   SUBROUTINE InvertTemperatureCombined &
     ( D, X, Ye, Ym, Ds, Ts, Yps, Xs, OS, T, UseGuess, T_Guess, iVar, &
-      Error, HelmTableElectrons, HelmTableMuons, PlaneCache_Option )
+      Error, HelmTableElectrons, HelmTableMuons )
 #if defined(WEAKLIB_OMP_OL)
     !$OMP DECLARE TARGET
 #elif defined(WEAKLIB_OACC)
@@ -80,21 +80,19 @@ CONTAINS
     INTEGER,  INTENT(out) :: Error
     TYPE(HelmTableType), INTENT(in) :: HelmTableElectrons
     TYPE(HelmTableType), INTENT(in) :: HelmTableMuons
-    TYPE(CombinedEOSPlaneCacheType), INTENT(out), OPTIONAL :: PlaneCache_Option
 
     REAL(dp) :: Yp, Ye_over_Yp, Ym_over_Yp
-    INTEGER  :: iD, iT, iYp
+    INTEGER  :: iD, iT, iYp, iD_l, iY_l
     INTEGER  :: SizeDs, SizeTs, SizeYps
     INTEGER  :: d_c, d_i
     INTEGER  :: i_a, i_b, i_c, iEval, Stage
     REAL(dp) :: T_a, T_b, T_c, T_eval
     REAL(dp) :: X_a, X_b, X_c, X_eval
     REAL(dp) :: f_a, f_b, f_c, f_eval
-    REAL(dp) :: LogD
+    REAL(dp) :: LogD, P_lp, E_lp, S_lp
     REAL(dp) :: LogDs_i(2), Yps_i(2), YeNodes(2), YmNodes(2)
     REAL(dp) :: Xs_eval(2,2)
-    REAL(dp) :: Plane_a(2,2,3), Plane_b(2,2,3), Plane_c(2,2,3), Plane_eval(2,2,3)
-    LOGICAL  :: IsLinearBaryon, SavePlaneCache
+    LOGICAL  :: IsLinearBaryon
 
     Yp = Ye + Ym
     Ye_over_Yp = Ye / Yp
@@ -102,8 +100,6 @@ CONTAINS
 
     T = 0.0_dp
     Error = 0
-    SavePlaneCache = PRESENT(PlaneCache_Option)
-    IF( SavePlaneCache ) PlaneCache_Option%Valid = .FALSE.
 
     LogD = LOG10( D )
 
@@ -144,17 +140,20 @@ CONTAINS
 
     DO
       T_eval = Ts(iEval)
-      IF( IsLinearBaryon )THEN
-        Xs_eval = Xs(iD:iD+1, iEval, iYp:iYp+1) - OS
-      ELSE
-        Xs_eval = 10.0_dp**Xs(iD:iD+1, iEval, iYp:iYp+1) - OS
-      END IF
-
-      CALL EvaluatePhotonLeptonEOSPlane &
-             ( Ds(iD:iD+1), T_eval, YeNodes, YmNodes, &
-               HelmTableElectrons, HelmTableMuons, Plane_eval )
-      Xs_eval = Xs_eval + Plane_eval(:,:,iVar)
-      Xs_eval = LOG10( Xs_eval + OS )
+      DO iD_l = 1, 2
+        DO iY_l = 1, 2
+          CALL GetPhotonLeptonGasEOS &
+                 ( Ds(iD+iD_l-1), T_eval, YeNodes(iY_l), YmNodes(iY_l), &
+                   HelmTableElectrons, HelmTableMuons, P_lp, E_lp, S_lp )
+          IF( IsLinearBaryon )THEN
+            Xs_eval(iD_l, iY_l) = LOG10( ( ( Xs(iD+iD_l-1, iEval, iYp+iY_l-1) - OS ) + P_lp ) + OS )
+          ELSE IF( iVar == iPlaneE )THEN
+            Xs_eval(iD_l, iY_l) = LOG10( ( ( 10.0_dp**Xs(iD+iD_l-1, iEval, iYp+iY_l-1) - OS ) + E_lp ) + OS )
+          ELSE
+            Xs_eval(iD_l, iY_l) = LOG10( ( ( 10.0_dp**Xs(iD+iD_l-1, iEval, iYp+iY_l-1) - OS ) + S_lp ) + OS )
+          END IF
+        END DO
+      END DO
 
       CALL LogInterpolateSingleVariable &
              ( LogD, Yp, LogDs_i, Yps_i, OS, Xs_eval, X_eval )
@@ -168,7 +167,6 @@ CONTAINS
         T_a     = T_eval
         X_a     = X_eval
         f_a     = f_eval
-        IF( SavePlaneCache ) Plane_a = Plane_eval
         Stage   = StageGuessHigh
         iEval   = i_a + 1
 
@@ -177,7 +175,6 @@ CONTAINS
         T_b     = T_eval
         X_b     = X_eval
         f_b     = f_eval
-        IF( SavePlaneCache ) Plane_b = Plane_eval
         IF( f_a * f_b <= 0.0_dp ) EXIT
         Stage = StageBracketLow
         iEval = 1
@@ -187,7 +184,6 @@ CONTAINS
         T_a     = T_eval
         X_a     = X_eval
         f_a     = f_eval
-        IF( SavePlaneCache ) Plane_a = Plane_eval
         Stage   = StageBracketHigh
         iEval   = SizeTs
 
@@ -196,7 +192,6 @@ CONTAINS
         T_b     = T_eval
         X_b     = X_eval
         f_b     = f_eval
-        IF( SavePlaneCache ) Plane_b = Plane_eval
         IF( f_a * f_b <= 0.0_dp )THEN
           IF( i_b <= i_a + 1 ) EXIT
           IF( UseGuess )THEN
@@ -213,7 +208,6 @@ CONTAINS
             i_c     = MIN( MAX( 1, iT ), SizeTs - 1 )
             T_c     = T_a
             X_c     = X_a
-            IF( SavePlaneCache ) Plane_c = Plane_a
             IF( SizeTs - 1 < 2 )THEN
               Error = 13
 #if !defined(WEAKLIB_OMP_OL) && !defined(WEAKLIB_OACC)
@@ -242,13 +236,11 @@ CONTAINS
           T_b     = T_eval
           X_b     = X_eval
           f_b     = f_eval
-          IF( SavePlaneCache ) Plane_b = Plane_eval
         ELSE
           i_a     = iEval
           T_a     = T_eval
           X_a     = X_eval
           f_a     = f_eval
-          IF( SavePlaneCache ) Plane_a = Plane_eval
         END IF
         IF( i_b <= i_a + 1 ) EXIT
         i_c   = MAX( i_a + 1, ( i_a + i_b ) / 2 )
@@ -264,15 +256,12 @@ CONTAINS
             i_a     = iEval - 1
             T_a     = T_c
             X_a     = X_c
-            IF( SavePlaneCache ) Plane_a = Plane_c
             i_b     = iEval
             T_b     = T_eval
             X_b     = X_eval
-            IF( SavePlaneCache ) Plane_b = Plane_eval
           ELSE
             T_c     = T_eval
             X_c     = X_eval
-            IF( SavePlaneCache ) Plane_c = Plane_eval
           END IF
           IF( iEval >= SizeTs - 1 )THEN
             IF( d_i >= SizeTs )THEN
@@ -291,13 +280,11 @@ CONTAINS
             i_a     = iEval
             T_a     = T_eval
             X_a     = X_eval
-            IF( SavePlaneCache ) Plane_a = Plane_eval
             EXIT
           ELSE
             i_b     = iEval
             T_b     = T_eval
             X_b     = X_eval
-            IF( SavePlaneCache ) Plane_b = Plane_eval
           END IF
           IF( iEval <= 2 )THEN
             f_a = X - X_a
@@ -315,17 +302,13 @@ CONTAINS
       T = 0.0_dp
     ELSE
       T = InverseLogInterp( T_a, T_b, X_a, X_b, X, OS )
-      IF( PRESENT(PlaneCache_Option) ) &
-        CALL StoreCombinedEOSPlanes &
-               ( D, Ye, Ym, Ds, Ts, Yps, iD, i_a, i_b, iYp, Plane_a, Plane_b, PlaneCache_Option )
     END IF
 
   END SUBROUTINE InvertTemperatureCombined
 
 
   SUBROUTINE InvertTemperatureWith_DEYpYl_Guess &
-    ( D, X, Ye, Ym, Ds, Ts, Yps, Xs, OS, T, T_Guess, Error, HelmTableElectrons, HelmTableMuons, &
-      PlaneCache_Option )
+    ( D, X, Ye, Ym, Ds, Ts, Yps, Xs, OS, T, T_Guess, Error, HelmTableElectrons, HelmTableMuons )
 #if defined(WEAKLIB_OMP_OL)
     !$OMP DECLARE TARGET
 #elif defined(WEAKLIB_OACC)
@@ -340,17 +323,15 @@ CONTAINS
     INTEGER,  INTENT(out) :: Error
     TYPE(HelmTableType), INTENT(in) :: HelmTableElectrons
     TYPE(HelmTableType), INTENT(in) :: HelmTableMuons
-    TYPE(CombinedEOSPlaneCacheType), INTENT(out), OPTIONAL :: PlaneCache_Option
 
     CALL InvertTemperatureCombined &
            ( D, X, Ye, Ym, Ds, Ts, Yps, Xs, OS, T, .TRUE., T_Guess, iPlaneE, &
-             Error, HelmTableElectrons, HelmTableMuons, PlaneCache_Option )
+             Error, HelmTableElectrons, HelmTableMuons )
   END SUBROUTINE InvertTemperatureWith_DEYpYl_Guess
 
 
   SUBROUTINE InvertTemperatureWith_DEYpYl_NoGuess &
-    ( D, X, Ye, Ym, Ds, Ts, Yps, Xs, OS, T, Error, HelmTableElectrons, HelmTableMuons, &
-      PlaneCache_Option )
+    ( D, X, Ye, Ym, Ds, Ts, Yps, Xs, OS, T, Error, HelmTableElectrons, HelmTableMuons )
 #if defined(WEAKLIB_OMP_OL)
     !$OMP DECLARE TARGET
 #elif defined(WEAKLIB_OACC)
@@ -364,17 +345,15 @@ CONTAINS
     INTEGER,  INTENT(out) :: Error
     TYPE(HelmTableType), INTENT(in) :: HelmTableElectrons
     TYPE(HelmTableType), INTENT(in) :: HelmTableMuons
-    TYPE(CombinedEOSPlaneCacheType), INTENT(out), OPTIONAL :: PlaneCache_Option
 
     CALL InvertTemperatureCombined &
            ( D, X, Ye, Ym, Ds, Ts, Yps, Xs, OS, T, .FALSE., 0.0_dp, iPlaneE, &
-             Error, HelmTableElectrons, HelmTableMuons, PlaneCache_Option )
+             Error, HelmTableElectrons, HelmTableMuons )
   END SUBROUTINE InvertTemperatureWith_DEYpYl_NoGuess
 
 
   SUBROUTINE InvertTemperatureWith_DPYpYl_Guess &
-    ( D, X, Ye, Ym, Ds, Ts, Yps, Xs, OS, T, T_Guess, Error, HelmTableElectrons, HelmTableMuons, &
-      PlaneCache_Option )
+    ( D, X, Ye, Ym, Ds, Ts, Yps, Xs, OS, T, T_Guess, Error, HelmTableElectrons, HelmTableMuons )
 #if defined(WEAKLIB_OMP_OL)
     !$OMP DECLARE TARGET
 #elif defined(WEAKLIB_OACC)
@@ -389,17 +368,15 @@ CONTAINS
     INTEGER,  INTENT(out) :: Error
     TYPE(HelmTableType), INTENT(in) :: HelmTableElectrons
     TYPE(HelmTableType), INTENT(in) :: HelmTableMuons
-    TYPE(CombinedEOSPlaneCacheType), INTENT(out), OPTIONAL :: PlaneCache_Option
 
     CALL InvertTemperatureCombined &
            ( D, X, Ye, Ym, Ds, Ts, Yps, Xs, OS, T, .TRUE., T_Guess, iPlaneP, &
-             Error, HelmTableElectrons, HelmTableMuons, PlaneCache_Option )
+             Error, HelmTableElectrons, HelmTableMuons )
   END SUBROUTINE InvertTemperatureWith_DPYpYl_Guess
 
 
   SUBROUTINE InvertTemperatureWith_DPYpYl_NoGuess &
-    ( D, X, Ye, Ym, Ds, Ts, Yps, Xs, OS, T, Error, HelmTableElectrons, HelmTableMuons, &
-      PlaneCache_Option )
+    ( D, X, Ye, Ym, Ds, Ts, Yps, Xs, OS, T, Error, HelmTableElectrons, HelmTableMuons )
 #if defined(WEAKLIB_OMP_OL)
     !$OMP DECLARE TARGET
 #elif defined(WEAKLIB_OACC)
@@ -413,17 +390,15 @@ CONTAINS
     INTEGER,  INTENT(out) :: Error
     TYPE(HelmTableType), INTENT(in) :: HelmTableElectrons
     TYPE(HelmTableType), INTENT(in) :: HelmTableMuons
-    TYPE(CombinedEOSPlaneCacheType), INTENT(out), OPTIONAL :: PlaneCache_Option
 
     CALL InvertTemperatureCombined &
            ( D, X, Ye, Ym, Ds, Ts, Yps, Xs, OS, T, .FALSE., 0.0_dp, iPlaneP, &
-             Error, HelmTableElectrons, HelmTableMuons, PlaneCache_Option )
+             Error, HelmTableElectrons, HelmTableMuons )
   END SUBROUTINE InvertTemperatureWith_DPYpYl_NoGuess
 
 
   SUBROUTINE InvertTemperatureWith_DSYpYl_Guess &
-    ( D, X, Ye, Ym, Ds, Ts, Yps, Xs, OS, T, T_Guess, Error, HelmTableElectrons, HelmTableMuons, &
-      PlaneCache_Option )
+    ( D, X, Ye, Ym, Ds, Ts, Yps, Xs, OS, T, T_Guess, Error, HelmTableElectrons, HelmTableMuons )
 #if defined(WEAKLIB_OMP_OL)
     !$OMP DECLARE TARGET
 #elif defined(WEAKLIB_OACC)
@@ -438,17 +413,15 @@ CONTAINS
     INTEGER,  INTENT(out) :: Error
     TYPE(HelmTableType), INTENT(in) :: HelmTableElectrons
     TYPE(HelmTableType), INTENT(in) :: HelmTableMuons
-    TYPE(CombinedEOSPlaneCacheType), INTENT(out), OPTIONAL :: PlaneCache_Option
 
     CALL InvertTemperatureCombined &
            ( D, X, Ye, Ym, Ds, Ts, Yps, Xs, OS, T, .TRUE., T_Guess, iPlaneS, &
-             Error, HelmTableElectrons, HelmTableMuons, PlaneCache_Option )
+             Error, HelmTableElectrons, HelmTableMuons )
   END SUBROUTINE InvertTemperatureWith_DSYpYl_Guess
 
 
   SUBROUTINE InvertTemperatureWith_DSYpYl_NoGuess &
-    ( D, X, Ye, Ym, Ds, Ts, Yps, Xs, OS, T, Error, HelmTableElectrons, HelmTableMuons, &
-      PlaneCache_Option )
+    ( D, X, Ye, Ym, Ds, Ts, Yps, Xs, OS, T, Error, HelmTableElectrons, HelmTableMuons )
 #if defined(WEAKLIB_OMP_OL)
     !$OMP DECLARE TARGET
 #elif defined(WEAKLIB_OACC)
@@ -462,11 +435,10 @@ CONTAINS
     INTEGER,  INTENT(out) :: Error
     TYPE(HelmTableType), INTENT(in) :: HelmTableElectrons
     TYPE(HelmTableType), INTENT(in) :: HelmTableMuons
-    TYPE(CombinedEOSPlaneCacheType), INTENT(out), OPTIONAL :: PlaneCache_Option
 
     CALL InvertTemperatureCombined &
            ( D, X, Ye, Ym, Ds, Ts, Yps, Xs, OS, T, .FALSE., 0.0_dp, iPlaneS, &
-             Error, HelmTableElectrons, HelmTableMuons, PlaneCache_Option )
+             Error, HelmTableElectrons, HelmTableMuons )
   END SUBROUTINE InvertTemperatureWith_DSYpYl_NoGuess
 
 END MODULE wlEosTemperatureCombinedInversionModule

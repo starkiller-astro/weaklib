@@ -2,7 +2,7 @@ MODULE wlSoundSpeedModule
 
   USE wlKindModule, ONLY: dp
   USE wlEOSComponentsThermodynamicsModule, ONLY: &
-    ComputeTotalEPS_CS, CombinedEOSPlaneCacheType
+    ComputeTotalEPS_CS
   USE wlEosConstantsModule, ONLY: &
     kmev, rmu, kmev_inv, ergmev, cvel, cm3fm3, me, mmu
   USE wlLeptonEOSTableModule, ONLY: &
@@ -28,7 +28,7 @@ CONTAINS
   SUBROUTINE CalculateSoundSpeed_Combined( D, T, Ye, Ym, D_T, T_T, Yp_T, &
     P_T, OS_P, E_T, OS_E, S_T, OS_S, &
     HelmTableElectrons, HelmTableMuons, AdiabaticIndex, Cs, &
-    Pressure_Option, PlaneCache_Option )
+    Pressure_Option )
 #if defined(WEAKLIB_OMP_OL)
     !$OMP DECLARE TARGET
 #elif defined(WEAKLIB_OACC)
@@ -43,15 +43,13 @@ CONTAINS
     TYPE(HelmTableType), INTENT(IN) :: HelmTableMuons
     REAL(DP), INTENT(OUT) :: AdiabaticIndex, Cs
     REAL(DP), INTENT(OUT), OPTIONAL :: Pressure_Option
-    TYPE(CombinedEOSPlaneCacheType), INTENT(IN), OPTIONAL :: PlaneCache_Option
 
     REAL(DP) :: Ptot, Etot, Stot
 
     CALL ComputeTotalEPS_CS &
            ( D, T, Ye, Ym, D_T, T_T, Yp_T, E_T, P_T, S_T, OS_E, OS_P, OS_S, &
              HelmTableElectrons, HelmTableMuons, Etot, Ptot, Stot, &
-             Gamma_Option = AdiabaticIndex, Cs_Option = Cs, &
-             PlaneCache_Option = PlaneCache_Option )
+             Gamma_Option = AdiabaticIndex, Cs_Option = Cs )
     IF( PRESENT( Pressure_Option ) ) Pressure_Option = Ptot
 
   END SUBROUTINE CalculateSoundSpeed_Combined

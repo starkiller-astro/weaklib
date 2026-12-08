@@ -886,6 +886,9 @@ CONTAINS
     i_count = SIZE(HelmTable%PairDensitySeries)
     CALL MPI_BCAST( HelmTable % PairDensitySeries, i_count, MPI_DOUBLE_PRECISION, rootproc, COMMUNICATOR, ierr )
 
+    i_count = SIZE(HelmTable%FreeEnergyDeparture)
+    CALL MPI_BCAST( HelmTable % FreeEnergyDeparture, i_count, MPI_DOUBLE_PRECISION, rootproc, COMMUNICATOR, ierr )
+
     i_count = HelmTable % nPointsDen * HelmTable % nPointsTemp
     CALL MPI_BCAST( HelmTable % f,     i_count, MPI_DOUBLE_PRECISION, rootproc, COMMUNICATOR, ierr )
     CALL MPI_BCAST( HelmTable % fd,    i_count, MPI_DOUBLE_PRECISION, rootproc, COMMUNICATOR, ierr )
