@@ -1480,11 +1480,6 @@ CONTAINS
 
 
   SUBROUTINE Compute_Is_Integrals( E1, E3, E_minus, T, xMu_l2, xMu_l4, I0, I1, I2 )
-#if defined(WEAKLIB_OMP_OL)
-    !$OMP DECLARE TARGET
-#elif defined(WEAKLIB_OACC)
-    !$ACC ROUTINE SEQ
-#endif
 
     REAL(DP), INTENT(IN)  :: E1, E3, E_minus, T, xMu_l2, xMu_l4
     REAL(DP), INTENT(OUT) :: I0, I1, I2
@@ -1865,11 +1860,6 @@ CONTAINS
   SUBROUTINE Compute_Is_Integrals_Pair_Row &
     ( nTh, Em1_row, Em2_row, wa_row, InvT, T, T2, T3, eta1, etap1, eta2, etap2, &
       xi, IsSmallXi, fg1, fg2, I0w1, I1w1, I2w1, I0w2, I1w2, I2w2 )
-#if defined(WEAKLIB_OMP_OL)
-    !$OMP DECLARE TARGET
-#elif defined(WEAKLIB_OACC)
-    !$ACC ROUTINE SEQ
-#endif
     ! Jointly evaluates weight-scaled I_s integrals for a conjugate LFE/LFC pair
     ! where (E1, E3, e->mu) and (E3, E1, mu->e) share identical shifted Fermi-Dirac
     ! arguments (z1_2 == z2_1, z2_2 == z1_1), using row-level Boltzmann SIMD and
@@ -2277,11 +2267,6 @@ CONTAINS
 
   SUBROUTINE Compute_Is_Integrals_IMD_Row &
     ( nTh, E_minus_row, E_plus_row, wa_row, InvT, T, T2, T3, eta, eta_prime, xi, IsSmallXi, fg, I0w, I1w, I2w )
-#if defined(WEAKLIB_OMP_OL)
-    !$OMP DECLARE TARGET
-#elif defined(WEAKLIB_OACC)
-    !$ACC ROUTINE SEQ
-#endif
     ! Evaluates weight-scaled [I_s(E_minus) - I_s(E_plus)] * wa_row(iTh) across
     ! all nTh angular nodes, compacting active nodes for batched SIMD Fukushima FD.
     INTEGER,  INTENT(IN)  :: nTh
@@ -2498,11 +2483,6 @@ CONTAINS
   SUBROUTINE Compute_LFE_LFC_Pair_Contract &
     ( nPack, nStride, Em1_pack, Em2_pack, ABC_LFE_W, ABC_LFC_W, y1Min, &
       InvT, T, T2, T3, eta1, etap1, eta2, etap2, xi, IsSmallXi, fg1, fg2, ExNegAbsXi, R1a, R2a )
-#if defined(WEAKLIB_OMP_OL)
-    !$OMP DECLARE TARGET
-#elif defined(WEAKLIB_OACC)
-    !$ACC ROUTINE SEQ
-#endif
     ! Non-Boltzmann fused LFE/LFC angular contraction over pre-packed active nodes
     ! 1:nPack with quadrature weights baked into ABC_LFE_W/ABC_LFC_W.
     ! Reuses caller-computed y1Min and ExNegAbsXi = exp(-|xi|) and eliminates
@@ -2721,11 +2701,6 @@ CONTAINS
   SUBROUTINE Compute_IMD_Row_Contract &
     ( nPack, nStride, Em_pack, Ep_pack, ABC_IMD_W, NeedTrans, ymMin, &
       InvT, T, T2, T3, eta, eta_prime, xi, IsSmallXi, fg, ExNegAbsXi, R1a, R2a )
-#if defined(WEAKLIB_OMP_OL)
-    !$OMP DECLARE TARGET
-#elif defined(WEAKLIB_OACC)
-    !$ACC ROUTINE SEQ
-#endif
     ! Non-Boltzmann fused IMD angular contraction over pre-packed active nodes
     ! 1:nPack with quadrature weights baked into ABC_IMD_W(1:nPack, 1:3, 1:2).
     ! Reuses caller-computed ymMin and ExNegAbsXi = exp(-|xi|) and eliminates

@@ -85,6 +85,12 @@ MODULE wlLeptonEOSTableModule
     ! two log-temperature derivatives, j=2..7. Q_1=A0 is stored above.
     REAL(DP), DIMENSION(:,:,:), ALLOCATABLE :: PairDensitySeries
 
+    ! Precomputed departure of the tabulated Helmholtz free energy and its
+    ! derivatives from the pair-symmetric analytic reference at each table node
+    ! (iDen, iT). Packed in h5 order:
+    ! (f, ft, ftt, fd, fdd, fdt, fddt, fdtt, fddtt).
+    REAL(DP), DIMENSION(:,:,:), ALLOCATABLE :: FreeEnergyDeparture
+
     ! miniDenm and maxiDenm possible densities
     REAL(DP) :: mintemp
     REAL(DP) :: maxtemp
@@ -107,6 +113,11 @@ MODULE wlLeptonEOSTableModule
   PUBLIC ReadHelmEOSdat
   PUBLIC InitializePairSymmetricExtension
   PUBLIC ComputeClassicalPairScales
+  PUBLIC InterpolatePairScale
+  PUBLIC PairDegeneracyFromScale
+  PUBLIC psi0, dpsi0, ddpsi0
+  PUBLIC psi1, dpsi1, ddpsi1
+  PUBLIC psi2, dpsi2, ddpsi2
 
 CONTAINS
 
@@ -206,6 +217,7 @@ CONTAINS
     ALLOCATE( HelmTable % PairDLogA0dT   ( nPairExtensionPoints ) )
     ALLOCATE( HelmTable % PairD2LogA0dT2 ( nPairExtensionPoints ) )
     ALLOCATE( HelmTable % PairDensitySeries(3,nPairDensityTerms-1,nPairExtensionPoints) )
+    ALLOCATE( HelmTable % FreeEnergyDeparture( 9, nPoints(1), nPoints(2) ) )
 
   END SUBROUTINE AllocateHelmholtzTable
 
@@ -259,6 +271,7 @@ CONTAINS
     DEALLOCATE( HelmTable % PairDLogA0dT )
     DEALLOCATE( HelmTable % PairD2LogA0dT2 )
     DEALLOCATE( HelmTable % PairDensitySeries )
+    DEALLOCATE( HelmTable % FreeEnergyDeparture )
 
   END SUBROUTINE DeallocateHelmholtzTable
 
@@ -419,8 +432,276 @@ CONTAINS
                HelmTable%PairDensitySeries(:,:,iT) )
     END DO
 
+    CALL InitializeFreeEnergyDepartureTable( HelmTable )
 
   END SUBROUTINE InitializePairSymmetricExtension
+
+  ! Precompute HelmTable%FreeEnergyDeparture(1:9, iDen, iT) on the CPU once
+  ! after reading the Helmholtz table and building the pair-symmetric 1D tables.
+  ! Each node stores (f, ft, ftt, fd, fdd, fdt, fddt, fdtt, fddtt) minus the
+  ! analytic pair-symmetric reference at (t(iT), d(iDen)/DensityScale, yL=1).
+  SUBROUTINE InitializeFreeEnergyDepartureTable( HelmTable )
+
+    TYPE(HelmTableType), INTENT(INOUT) :: HelmTable
+
+    INTEGER  :: iDen, iT, jT
+    REAL(DP) :: Temperature, Density, theta, nNet, eta, R, AMinusR
+    REAL(DP) :: P0, LogP0, dLogP0dT, d2LogP0dT2, P0_T, P0_TT
+    REAL(DP) :: A0, LogA0, dLogA0dT, d2LogA0dT2
+    REAL(DP) :: G, G_T, G_TT, F, F_T, F_TT, F_Tn, p, dpdT
+    REAL(DP) :: d, ratioA, ratioN, delta, deltaT, deltaTT, pTT
+    REAL(DP) :: K0, K, KT, KTT
+    REAL(DP) :: ReferenceDerivatives(9)
+
+    DO iT = 1, HelmTable % nPointsTemp
+      Temperature = HelmTable % t(iT)
+      CALL InterpolatePairScale &
+             ( HelmTable % PairTemperature, HelmTable % lepton_mass, &
+               HelmTable % ThermalConstant, HelmTable % PairLogP0, &
+               HelmTable % PairDLogP0dT, HelmTable % PairD2LogP0dT2, &
+               Temperature, jT, P0, LogP0, dLogP0dT, d2LogP0dT2 )
+      CALL InterpolatePairScale &
+             ( HelmTable % PairTemperature, HelmTable % lepton_mass, &
+               HelmTable % ThermalConstant, HelmTable % PairLogA0, &
+               HelmTable % PairDLogA0dT, HelmTable % PairD2LogA0dT2, &
+               Temperature, jT, A0, LogA0, dLogA0dT, d2LogA0dT2 )
+
+      theta = HelmTable % ThermalConstant * Temperature
+      P0_T  = P0 * dLogP0dT
+      P0_TT = P0 * ( d2LogP0dT2 + dLogP0dT * dLogP0dT )
+
+      DO iDen = 1, HelmTable % nPointsDen
+        Density = HelmTable % d(iDen) / HelmTable % DensityScale
+        nNet    = Density * 1.0_DP / rmu
+        eta     = PairDegeneracyFromScale( nNet, A0, LogA0 )
+        R       = HYPOT( A0, nNet )
+
+        IF( R > 0.0_DP )THEN
+          AMinusR = -nNet * ( nNet / ( A0 + R ) )
+        ELSE
+          AMinusR = 0.0_DP
+        END IF
+
+        G   = nNet * eta + AMinusR
+        G_T = dLogA0dT * AMinusR
+        IF( R > 0.0_DP )THEN
+          G_TT = d2LogA0dT2 * AMinusR &
+                 - dLogA0dT * dLogA0dT * A0 * ( AMinusR / R )
+        ELSE
+          G_TT = 0.0_DP
+        END IF
+
+        F    = -P0 + ergmev * theta * G
+        F_T  = -P0_T + ergmev * ( HelmTable % ThermalConstant * G + theta * G_T )
+        F_TT = -P0_TT + ergmev * ( 2.0_DP * HelmTable % ThermalConstant * G_T &
+                                   + theta * G_TT )
+        IF( R > 0.0_DP )THEN
+          F_Tn = ergmev * ( HelmTable % ThermalConstant * eta &
+                            - theta * ( nNet / R ) * dLogA0dT )
+        ELSE
+          F_Tn = 0.0_DP
+        END IF
+
+        p    = P0 - ergmev * theta * AMinusR
+        dpdT = nNet * F_Tn - F_T
+
+        d       = Density * 1.0_DP * HelmTable % DensityScale
+        ratioA  = A0 / R
+        ratioN  = nNet / R
+        delta   = -AMinusR
+        deltaT  = -dLogA0dT * ratioA * delta
+        deltaTT = delta * ( -d2LogA0dT2 * ratioA &
+                            + dLogA0dT**2 * ratioA * ( ratioA - ratioN**2 ) )
+        pTT     = P0_TT + ergmev * ( 2.0_DP * HelmTable % ThermalConstant * deltaT &
+                                     + theta * deltaTT )
+        K0  = nNet * ratioN
+        K   = ergmev * theta * K0
+        KT  = ergmev * K0 * ( HelmTable % ThermalConstant - theta * dLogA0dT * ratioA**2 )
+        KTT = ergmev * K0 * ( -2.0_DP * HelmTable % ThermalConstant * dLogA0dT * ratioA**2 &
+                              + theta * ( -d2LogA0dT2 * ratioA**2 &
+                                          + dLogA0dT**2 * ( ratioA**4 - 2.0_DP * ratioA**2 * ratioN**2 ) ) )
+
+        ! Match h5 packing: f, ft, ftt, fd, fdd, fdt, fddt, fdtt, fddtt.
+        ReferenceDerivatives(1) = F / d - HelmTable % lepton_mass * HelmTable % NumberPerMass * ergmev
+        ReferenceDerivatives(2) = F_T / d
+        ReferenceDerivatives(3) = F_TT / d
+        ReferenceDerivatives(4) = p / ( d * d )
+        ReferenceDerivatives(5) = ( K - 2.0_DP * p ) / ( d * d * d )
+        ReferenceDerivatives(6) = dpdT / ( d * d )
+        ReferenceDerivatives(7) = ( KT - 2.0_DP * dpdT ) / ( d * d * d )
+        ReferenceDerivatives(8) = pTT / ( d * d )
+        ReferenceDerivatives(9) = ( KTT - 2.0_DP * pTT ) / ( d * d * d )
+
+        HelmTable % FreeEnergyDeparture(1, iDen, iT) = HelmTable % f    (iDen, iT) - ReferenceDerivatives(1)
+        HelmTable % FreeEnergyDeparture(2, iDen, iT) = HelmTable % ft   (iDen, iT) - ReferenceDerivatives(2)
+        HelmTable % FreeEnergyDeparture(3, iDen, iT) = HelmTable % ftt  (iDen, iT) - ReferenceDerivatives(3)
+        HelmTable % FreeEnergyDeparture(4, iDen, iT) = HelmTable % fd   (iDen, iT) - ReferenceDerivatives(4)
+        HelmTable % FreeEnergyDeparture(5, iDen, iT) = HelmTable % fdd  (iDen, iT) - ReferenceDerivatives(5)
+        HelmTable % FreeEnergyDeparture(6, iDen, iT) = HelmTable % fdt  (iDen, iT) - ReferenceDerivatives(6)
+        HelmTable % FreeEnergyDeparture(7, iDen, iT) = HelmTable % fddt (iDen, iT) - ReferenceDerivatives(7)
+        HelmTable % FreeEnergyDeparture(8, iDen, iT) = HelmTable % fdtt (iDen, iT) - ReferenceDerivatives(8)
+        HelmTable % FreeEnergyDeparture(9, iDen, iT) = HelmTable % fddtt(iDen, iT) - ReferenceDerivatives(9)
+      END DO
+    END DO
+
+  END SUBROUTINE InitializeFreeEnergyDepartureTable
+
+  REAL(DP) FUNCTION PairDegeneracyFromScale( nNet, A0, LogA0 ) RESULT( Eta )
+#if defined(WEAKLIB_OMP_OL)
+    !$OMP DECLARE TARGET
+#elif defined(WEAKLIB_OACC)
+    !$ACC ROUTINE SEQ
+#endif
+    REAL(DP), INTENT(IN) :: nNet, A0, LogA0
+    IF( nNet == 0.0_DP )THEN
+      Eta = 0.0_DP
+    ELSE IF( ABS(nNet) <= A0 )THEN
+      Eta = ASINH( nNet / A0 )
+    ELSE
+      ! asinh(n/A) without overflowing n/A, even if A is subnormal.
+      Eta = SIGN( LOG(ABS(nNet)) - LogA0 + LOG(1.0_DP + HYPOT(1.0_DP, A0 / nNet)), nNet )
+    END IF
+  END FUNCTION PairDegeneracyFromScale
+
+  SUBROUTINE InterpolatePairScale &
+    ( TemperatureGrid, LeptonMass, ThermalConstant, LogScale, dLogScaledT, d2LogScaledT2, &
+      Temperature, jT_Option, MagnitudeScale, LogScaleValue, dLogdT, d2LogdT2 )
+#if defined(WEAKLIB_OMP_OL)
+    !$OMP DECLARE TARGET
+#elif defined(WEAKLIB_OACC)
+    !$ACC ROUTINE SEQ
+#endif
+    REAL(DP), INTENT(IN) :: TemperatureGrid(:), LogScale(:), dLogScaledT(:), d2LogScaledT2(:)
+    REAL(DP), INTENT(IN) :: Temperature, LeptonMass, ThermalConstant
+    INTEGER,  INTENT(OUT) :: jT_Option
+    REAL(DP), INTENT(OUT) :: MagnitudeScale, LogScaleValue, dLogdT, d2LogdT2
+    INTEGER  :: jT, nT
+    REAL(DP) :: dT, x, y, f0, f1, m0, m1, q0, q1, value, a, a0, a1, hx, hxx
+
+    nT = SIZE( TemperatureGrid )
+    jT = INT( ( LOG10(Temperature) - LOG10(TemperatureGrid(1)) ) &
+              / ( LOG10(TemperatureGrid(nT)) - LOG10(TemperatureGrid(1)) ) * REAL(nT - 1, DP) ) + 1
+    jT = MAX( 1, MIN( jT, nT - 1 ) )
+    ! Interpolate in log T after removing the known Boltzmann exponent.
+    ! In particular, do not interpolate -m/(kT) or differentiate it by
+    ! differences: at the cold edge that destroyed entropy and heat capacity.
+    dT = LOG( TemperatureGrid(jT+1) / TemperatureGrid(jT) )
+    x  = MAX( 0.0_DP, MIN( LOG(Temperature / TemperatureGrid(jT)) / dT, 1.0_DP ) )
+    y  = 1.0_DP - x
+    a  = LeptonMass / ( ThermalConstant * Temperature )
+    a0 = LeptonMass / ( ThermalConstant * TemperatureGrid(jT) )
+    a1 = LeptonMass / ( ThermalConstant * TemperatureGrid(jT+1) )
+    f0 = LogScale(jT) + a0
+    f1 = LogScale(jT+1) + a1
+    m0 = TemperatureGrid(jT) * dLogScaledT(jT) - a0
+    m1 = TemperatureGrid(jT+1) * dLogScaledT(jT+1) - a1
+    q0 = TemperatureGrid(jT)**2 * d2LogScaledT2(jT) &
+         + TemperatureGrid(jT) * dLogScaledT(jT) + a0
+    q1 = TemperatureGrid(jT+1)**2 * d2LogScaledT2(jT+1) &
+         + TemperatureGrid(jT+1) * dLogScaledT(jT+1) + a1
+    value = psi0(x) * f0 + psi0(y) * f1 + dT * ( psi1(x) * m0 - psi1(y) * m1 ) &
+            + dT * dT * ( psi2(x) * q0 + psi2(y) * q1 )
+    hx    = ( dpsi0(x) * f0 - dpsi0(y) * f1 ) / dT + dpsi1(x) * m0 + dpsi1(y) * m1 &
+            + dT * ( dpsi2(x) * q0 - dpsi2(y) * q1 )
+    hxx   = ( ddpsi0(x) * f0 + ddpsi0(y) * f1 ) / ( dT * dT ) &
+            + ( ddpsi1(x) * m0 - ddpsi1(y) * m1 ) / dT + ddpsi2(x) * q0 + ddpsi2(y) * q1
+    dLogdT        = ( hx + a ) / Temperature
+    d2LogdT2      = ( hxx - hx - 2.0_DP * a ) / ( Temperature * Temperature )
+    LogScaleValue = value - a
+    MagnitudeScale = EXP( LogScaleValue )
+    jT_Option = jT
+  END SUBROUTINE InterpolatePairScale
+
+  ! Quintic Hermite polynomial basis functions and derivatives (Timmes).
+  REAL(DP) FUNCTION psi0(z)
+#if defined(WEAKLIB_OMP_OL)
+    !$OMP DECLARE TARGET
+#elif defined(WEAKLIB_OACC)
+    !$ACC ROUTINE SEQ
+#endif
+    REAL(DP), INTENT(IN) :: z
+    psi0 = z**3 * ( z * (-6.0_dp*z + 15.0_dp) - 10.0_dp ) + 1.0_dp
+  END FUNCTION psi0
+
+  REAL(DP) FUNCTION dpsi0(z)
+#if defined(WEAKLIB_OMP_OL)
+    !$OMP DECLARE TARGET
+#elif defined(WEAKLIB_OACC)
+    !$ACC ROUTINE SEQ
+#endif
+    REAL(DP), INTENT(IN) :: z
+    dpsi0 = z**2 * ( z * (-30.0_dp*z + 60.0_dp) - 30.0_dp )
+  END FUNCTION dpsi0
+
+  REAL(DP) FUNCTION ddpsi0(z)
+#if defined(WEAKLIB_OMP_OL)
+    !$OMP DECLARE TARGET
+#elif defined(WEAKLIB_OACC)
+    !$ACC ROUTINE SEQ
+#endif
+    REAL(DP), INTENT(IN) :: z
+    ddpsi0 = z * ( z * (-120.0_dp*z + 180.0_dp) - 60.0_dp )
+  END FUNCTION ddpsi0
+
+  REAL(DP) FUNCTION psi1(z)
+#if defined(WEAKLIB_OMP_OL)
+    !$OMP DECLARE TARGET
+#elif defined(WEAKLIB_OACC)
+    !$ACC ROUTINE SEQ
+#endif
+    REAL(DP), INTENT(IN) :: z
+    psi1 = z * ( z**2 * ( z * (-3.0_dp*z + 8.0_dp) - 6.0_dp ) + 1.0_dp )
+  END FUNCTION psi1
+
+  REAL(DP) FUNCTION dpsi1(z)
+#if defined(WEAKLIB_OMP_OL)
+    !$OMP DECLARE TARGET
+#elif defined(WEAKLIB_OACC)
+    !$ACC ROUTINE SEQ
+#endif
+    REAL(DP), INTENT(IN) :: z
+    dpsi1 = z*z * ( z * (-15.0_dp*z + 32.0_dp) - 18.0_dp ) + 1.0_dp
+  END FUNCTION dpsi1
+
+  REAL(DP) FUNCTION ddpsi1(z)
+#if defined(WEAKLIB_OMP_OL)
+    !$OMP DECLARE TARGET
+#elif defined(WEAKLIB_OACC)
+    !$ACC ROUTINE SEQ
+#endif
+    REAL(DP), INTENT(IN) :: z
+    ddpsi1 = z * ( z * (-60.0_dp*z + 96.0_dp) - 36.0_dp )
+  END FUNCTION ddpsi1
+
+  REAL(DP) FUNCTION psi2(z)
+#if defined(WEAKLIB_OMP_OL)
+    !$OMP DECLARE TARGET
+#elif defined(WEAKLIB_OACC)
+    !$ACC ROUTINE SEQ
+#endif
+    REAL(DP), INTENT(IN) :: z
+    psi2 = 0.5_dp * z*z * ( z * ( z * (-z + 3.0_dp) - 3.0_dp ) + 1.0_dp )
+  END FUNCTION psi2
+
+  REAL(DP) FUNCTION dpsi2(z)
+#if defined(WEAKLIB_OMP_OL)
+    !$OMP DECLARE TARGET
+#elif defined(WEAKLIB_OACC)
+    !$ACC ROUTINE SEQ
+#endif
+    REAL(DP), INTENT(IN) :: z
+    dpsi2 = 0.5_dp * z * ( z * ( z * (-5.0_dp*z + 12.0_dp) - 9.0_dp ) + 2.0_dp )
+  END FUNCTION dpsi2
+
+  REAL(DP) FUNCTION ddpsi2(z)
+#if defined(WEAKLIB_OMP_OL)
+    !$OMP DECLARE TARGET
+#elif defined(WEAKLIB_OACC)
+    !$ACC ROUTINE SEQ
+#endif
+    REAL(DP), INTENT(IN) :: z
+    ddpsi2 = 0.5_dp * ( z * ( z * (-20.0_dp*z + 36.0_dp) - 18.0_dp ) + 2.0_dp )
+  END FUNCTION ddpsi2
 
   SUBROUTINE ComputePairDensitySeries &
     ( Temperature, LeptonMass, ThermalConstant, Nodes, Weights, Series )

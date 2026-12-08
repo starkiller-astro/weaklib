@@ -60,11 +60,6 @@ CONTAINS
     REAL(DP), INTENT(in) :: Nodes(nE), Weights(nE)
     REAL(DP), INTENT(out) :: Opacity
     INTEGER, INTENT(out) :: Error
-#if defined(WEAKLIB_OMP_OL)
-    !$OMP DECLARE TARGET
-#elif defined(WEAKLIB_OACC)
-    !$ACC ROUTINE SEQ
-#endif
 
     Opacity = 0.0_DP
     Error = 1
@@ -154,11 +149,6 @@ CONTAINS
     REAL(DP), INTENT(in)  :: Nodes(nQuad), Weights(nQuad)
     REAL(DP), INTENT(out) :: Absorption(3, nEnu)
     INTEGER,  INTENT(out) :: Error
-#if defined(WEAKLIB_OMP_OL)
-    !$OMP DECLARE TARGET
-#elif defined(WEAKLIB_OACC)
-    !$ACC ROUTINE SEQ
-#endif
 
     TYPE(AmpCoeffsType) :: Coeffs1, Coeffs23
     REAL(DP) :: InvT
@@ -206,11 +196,6 @@ SUBROUTINE Opacity_CC_2D(WhichCorrection, ReactionIndex, Enu, OpaA, xT, xMul, xM
   INTEGER , INTENT(IN)  :: ReactionIndex, WhichCorrection, nE
   REAL(DP), INTENT(IN)  :: Enu,xT,xMul,xMun,xMup,xml,xmn,xmp,xUn,xUp
   REAL(DP), INTENT(OUT) :: OpaA
-#if defined(WEAKLIB_OMP_OL)
-    !$OMP DECLARE TARGET
-#elif defined(WEAKLIB_OACC)
-    !$ACC ROUTINE SEQ
-#endif
 
   REAL(DP) :: xa(nQuadMax), wxa(nQuadMax)
   INTEGER  :: nEuse
@@ -233,11 +218,6 @@ SUBROUTINE Opacity_CC_2D_PrecomputedNodes(WhichCorrection, ReactionIndex, Enu, O
   REAL(DP), INTENT(IN)  :: Enu,xT,xMul,xMun,xMup,xml,xmn,xmp,xUn,xUp
   REAL(DP), INTENT(IN)  :: xa(nE), wxa(nE)
   REAL(DP), INTENT(OUT) :: OpaA
-#if defined(WEAKLIB_OMP_OL)
-    !$OMP DECLARE TARGET
-#elif defined(WEAKLIB_OACC)
-    !$ACC ROUTINE SEQ
-#endif
 
   REAL(DP) :: anti
   INTEGER  :: IncludeCorrections(3)
@@ -287,11 +267,6 @@ SUBROUTINE Integral_2D &
   INTEGER , INTENT(IN)  :: ReactionIndex, IncludeCorrections(3), nE
   REAL(DP), INTENT(IN)  :: xa(nE), wxa(nE)   ! Gauss-Legendre nodes/weights on [0,1]
   REAL(DP), INTENT(OUT) :: res
-#if defined(WEAKLIB_OMP_OL)
-    !$OMP DECLARE TARGET
-#elif defined(WEAKLIB_OACC)
-    !$ACC ROUTINE SEQ
-#endif
 
   TYPE(AmpCoeffsType) :: Coeffs
 
@@ -390,11 +365,6 @@ SUBROUTINE Integral_2D_D &
   INTEGER , INTENT(IN)  :: ReactionIndex, IncludeCorrections(3), nE
   REAL(DP), INTENT(IN)  :: xa(nE), wxa(nE)   ! Gauss-Legendre nodes/weights on [0,1]
   REAL(DP), INTENT(OUT) :: res
-#if defined(WEAKLIB_OMP_OL)
-    !$OMP DECLARE TARGET
-#elif defined(WEAKLIB_OACC)
-    !$ACC ROUTINE SEQ
-#endif
 
   TYPE(AmpCoeffsType) :: Coeffs
 
