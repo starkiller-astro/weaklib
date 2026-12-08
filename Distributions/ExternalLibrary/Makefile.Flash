@@ -69,3 +69,16 @@ clean:
 	rm -f $(LIBNAME) $(LIBDIR)/$(LIBNAME) *.mod $(INCDIR)/*.mod *.o
 
 include $(WEAKLIB_DIR)/Distributions/OpacitySource/ReducedTables/Makefile_ReducedOpacityTables_Arithmetic
+
+ifeq ($(PE_ENV),CRAY)
+wlLeptonPhotonGasEOS.o: FFLAGS += -h ipa1
+wlEOSComponentsThermodynamicsModule.o: FFLAGS += -h ipa1
+wlEosTemperatureCombinedInversionModule.o: FFLAGS += -h ipa1
+wlEosTemperatureSeparateInversionModule.o: FFLAGS += -h ipa1
+wlEOSComponentsCombinedInversionModule.o: FFLAGS += -h ipa1
+wlEOSComponentsSeparateInversionModule.o: FFLAGS += -h ipa1
+wlSoundSpeedModule.o: FFLAGS += -h ipa1
+wlGeneralLeptonScatteringModule.o: FFLAGS += -h ipa1
+wlGeneralLeptonScatteringModuleThornadoInterface.o: FFLAGS += -h ipa1
+wlSemiLeptonicPhysicsModule2D.o: FFLAGS += -h ipa1
+endif

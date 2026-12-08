@@ -131,9 +131,9 @@ MODULE wlGeneralLeptonScatteringModuleThornadoInterface
   PUBLIC :: FinalizeGeneralScatteringKernels
   PUBLIC :: CalculateAllRout
   PUBLIC :: CalculateAllPhout
-  PUBLIC :: CalculateDirectLeptonGrid_L0
-  PUBLIC :: CalculateDirectLeptonRow_L0
-  PUBLIC :: CalculateDirectLeptonPair_L0
+  PUBLIC :: CalculateGeneralLeptonKernels_L0
+  PUBLIC :: CalculateGeneralLeptonKernelRow_L0
+  PUBLIC :: CalculateGeneralLeptonKernelPair_L0
   PUBLIC :: CalculateAllRoutIntegrated
 
 CONTAINS
@@ -877,16 +877,12 @@ CONTAINS
   END SUBROUTINE CalculateAllPhout
 
 
-  SUBROUTINE CalculateDirectLeptonGrid_L0 &
+  SUBROUTINE CalculateGeneralLeptonKernels_L0 &
     ( EnergyMeV, nE, nS, T, Mu_e, Mu_mu, DirectEnabled, NativeKernelScale, Scattering, Flavor )
-#if defined(WEAKLIB_OMP_OL)
-    !$OMP DECLARE TARGET
-#elif defined(WEAKLIB_OACC)
-    !$ACC ROUTINE SEQ
-#endif
-    ! Evaluates all enabled direct (on-the-fly) zeroth-moment general-lepton kernels
+    ! Host-CPU evaluator for all enabled direct (on-the-fly) zeroth-moment general-lepton kernels
     ! over the full (nE, nE) energy grid at a single thermodynamic state (T, Mu_e, Mu_mu) [MeV]
-    ! by looping over independent energy rows iE3 = 1..nE (identical to GPU row kernel).
+    ! by looping over independent energy rows iE3 = 1..nE.
+    ! GPU offload uses CalculateGeneralLeptonKernelPair_L0 instead.
     INTEGER,  INTENT(IN)    :: nE, nS
     REAL(DP), INTENT(IN)    :: EnergyMeV(nE), T, Mu_e, Mu_mu, NativeKernelScale
     LOGICAL,  INTENT(IN)    :: DirectEnabled(5)
@@ -897,20 +893,15 @@ CONTAINS
 
     IF( .NOT. ANY(DirectEnabled) ) RETURN
     DO iE3 = 1, nE
-      CALL CalculateDirectLeptonRow_L0 &
+      CALL CalculateGeneralLeptonKernelRow_L0 &
         ( iE3, EnergyMeV, nE, nS, T, Mu_e, Mu_mu, DirectEnabled, NativeKernelScale, Scattering, Flavor )
     END DO
-  END SUBROUTINE CalculateDirectLeptonGrid_L0
+  END SUBROUTINE CalculateGeneralLeptonKernels_L0
 
 
-  SUBROUTINE CalculateDirectLeptonRow_L0 &
+  SUBROUTINE CalculateGeneralLeptonKernelRow_L0 &
     ( iE3, EnergyMeV, nE, nS, T, Mu_e, Mu_mu, DirectEnabled, NativeKernelScale, Scattering, Flavor )
-#if defined(WEAKLIB_OMP_OL)
-    !$OMP DECLARE TARGET
-#elif defined(WEAKLIB_OACC)
-    !$ACC ROUTINE SEQ
-#endif
-    ! Evaluates one energy row iE3 (1..nE) of all enabled direct (on-the-fly)
+    ! Host-CPU evaluator for one energy row iE3 (1..nE) of all enabled direct (on-the-fly)
     ! zeroth-moment general-lepton kernels at a single thermodynamic state (T, Mu_e, Mu_mu) [MeV]:
     !   DirectEnabled(1): NES (e-, e+ upper triangle iE1 >= iE3 -> Scattering(iE3,iE1,1:nS,1))
     !   DirectEnabled(2): NMS (mu-, mu+ upper triangle iE1 >= iE3 -> Scattering(iE3,iE1,1:nS,2))
@@ -933,7 +924,7 @@ CONTAINS
     REAL(DP) :: I0w(nThetaBufMax), I1w(nThetaBufMax), I2w(nThetaBufMax)
     REAL(DP) :: I0w2(nThetaBufMax), I1w2(nThetaBufMax), I2w2(nThetaBufMax)
     REAL(DP) :: R1a, R2a, R3a, R1b, R2b, R3b, Val1, Val2, LamScale, LamScale2
-    INTEGER  :: nTh, iE1, iTh, iS, RawProc, idx1, idx2, iPart, iMP, iIdx, iCh
+    INTEGER  :: nTh, iE1, iTh, iS, iProcess, idx1, idx2, iPart, iMP, iIdx, iCh
     LOGICAL  :: IsSmallXi, ActiveA, ActiveB, UseRowBuf
 
     IF( .NOT. ANY(DirectEnabled) ) RETURN
@@ -1092,8 +1083,8 @@ CONTAINS
         END IF
 
         DO iS = 1, nS
-          RawProc = 1 + 12 * (iPart - 1) + 2 * (iS - 1)
-          idx1 = RawProc - iProcessMin + 1
+          iProcess = 1 + 12 * (iPart - 1) + 2 * (iS - 1)
+          idx1 = iProcess - iProcessMin + 1
           idx2 = idx1 + 1
           Val1 = MAX( 0.0_DP, (lam1(idx1)*R1a + lam2(idx1)*R2a + lam3(idx1)*R3a) * Scale0 )
           Val2 = MAX( 0.0_DP, (lam1(idx2)*R1b + lam2(idx2)*R2b + lam3(idx2)*R3b) * Scale0 )
@@ -1290,10 +1281,10 @@ CONTAINS
       END DO
     END IF
 
-  END SUBROUTINE CalculateDirectLeptonRow_L0
+  END SUBROUTINE CalculateGeneralLeptonKernelRow_L0
 
 
-  SUBROUTINE CalculateDirectLeptonPair_L0 &
+  SUBROUTINE CalculateGeneralLeptonKernelPair_L0 &
     ( iE1, iE3, E1, E3, nS, T, Mu_e, Mu_mu, DirectEnabled, NativeKernelScale, &
       ScatPair, LFE_Pair, LFC_Pair, LFC_IsTransposed, IMD_Pair, IMD_TransPair )
 #if defined(WEAKLIB_OMP_OL)
@@ -1304,7 +1295,7 @@ CONTAINS
     ! Evaluates all enabled direct (on-the-fly) zeroth-moment general-lepton kernels
     ! for a single (iE1, iE3) energy pair at thermodynamic state (T, Mu_e, Mu_mu) [MeV].
     ! Race-free for COLLAPSE(3) (iE1, iE3, iX) execution on GPU, with bit-for-bit
-    ! identical quadrature and conjugate-bath algebra to CalculateDirectLeptonRow_L0.
+    ! identical quadrature and conjugate-bath algebra to CalculateGeneralLeptonKernelRow_L0.
     INTEGER,  INTENT(IN)  :: iE1, iE3, nS
     REAL(DP), INTENT(IN)  :: E1, E3, T, Mu_e, Mu_mu, NativeKernelScale
     LOGICAL,  INTENT(IN)  :: DirectEnabled(5)
@@ -1319,9 +1310,9 @@ CONTAINS
     REAL(DP) :: eta1, etap1, eta2, etap2, xi, fg, fg2, wTh, Em, Ep, zMaxA, zMaxB
     REAL(DP) :: I0v, I1v, I2v, I0m, I1m, I2m, I0p, I1p, I2p
     REAL(DP) :: I0w(nThetaBufMax), I1w(nThetaBufMax), I2w(nThetaBufMax)
-    REAL(DP) :: I0w2(nThetaBufMax), I1w2(nThetaBufMax), I2w2(nThetaBufMax)
-    REAL(DP) :: R1a, R2a, R3a, R1b, R2b, R3b, Val1, Val2, LamScale, LamScale2
-    INTEGER  :: nTh, iTh, iS, RawProc, idx1, idx2, iPart, iMP, iIdx, iCh
+    REAL(DP) :: R1a, R2a, R3a, R1b, R2b, R3b, R1tmp, R2tmp, R3tmp
+    REAL(DP) :: etaBath, etapBath, Val1, Val2, LamScale, LamScale2
+    INTEGER  :: nTh, iTh, iS, iProcess, idx1, idx2, iPart, iMP, iIdx, iCh, iBath
     LOGICAL  :: IsSmallXi, ActiveA, ActiveB, UseRowBuf
 
     ScatPair         = 0.0_DP
@@ -1381,90 +1372,64 @@ CONTAINS
         R1a = 0.0_DP; R2a = 0.0_DP; R3a = 0.0_DP
         R1b = 0.0_DP; R2b = 0.0_DP; R3b = 0.0_DP
 
-        IF( UseRowBuf )THEN
-          IF( ActiveA .AND. ActiveB )THEN
+        DO iBath = 1, 2
+          IF( iBath == 1 )THEN
+            IF( .NOT. ActiveA ) CYCLE
+            etaBath  = eta1
+            etapBath = etap1
+          ELSE
+            IF( .NOT. ActiveB ) CYCLE
+            etaBath  = eta2
+            etapBath = etap2
+          END IF
+          R1tmp = 0.0_DP
+          R2tmp = 0.0_DP
+          R3tmp = 0.0_DP
+          IF( UseRowBuf )THEN
             CALL Compute_Is_Integrals_Row &
               ( nTh, E_minus_Scat(:, iMP, iE1, iE3), wa_cos_theta, InvT, T, T2, T3, &
-                eta1, etap1, xi, IsSmallXi, fg, I0w(1:nTh), I1w(1:nTh), I2w(1:nTh) )
-            CALL Compute_Is_Integrals_Row &
-              ( nTh, E_minus_Scat(:, iMP, iE1, iE3), wa_cos_theta, InvT, T, T2, T3, &
-                eta2, etap2, xi, IsSmallXi, fg, I0w2(1:nTh), I1w2(1:nTh), I2w2(1:nTh) )
+                etaBath, etapBath, xi, IsSmallXi, fg, I0w(1:nTh), I1w(1:nTh), I2w(1:nTh) )
             DO iTh = 1, nTh
-              R1a = R1a + A_Scat(iTh, 1, iE1, iE3)*I2w(iTh) &
-                        + B_Scat(iTh, 1, iIdx, iIdx, iE1, iE3)*I1w(iTh) &
-                        + C_Scat(iTh, 1, iIdx, iIdx, iE1, iE3)*I0w(iTh)
-              R2a = R2a + A_Scat(iTh, 2, iE1, iE3)*I2w(iTh) &
-                        + B_Scat(iTh, 2, iIdx, iIdx, iE1, iE3)*I1w(iTh) &
-                        + C_Scat(iTh, 2, iIdx, iIdx, iE1, iE3)*I0w(iTh)
-              R3a = R3a + C_Scat(iTh, 3, iIdx, iIdx, iE1, iE3)*I0w(iTh)
-              R1b = R1b + A_Scat(iTh, 1, iE1, iE3)*I2w2(iTh) &
-                        + B_Scat(iTh, 1, iIdx, iIdx, iE1, iE3)*I1w2(iTh) &
-                        + C_Scat(iTh, 1, iIdx, iIdx, iE1, iE3)*I0w2(iTh)
-              R2b = R2b + A_Scat(iTh, 2, iE1, iE3)*I2w2(iTh) &
-                        + B_Scat(iTh, 2, iIdx, iIdx, iE1, iE3)*I1w2(iTh) &
-                        + C_Scat(iTh, 2, iIdx, iIdx, iE1, iE3)*I0w2(iTh)
-              R3b = R3b + C_Scat(iTh, 3, iIdx, iIdx, iE1, iE3)*I0w2(iTh)
+              R1tmp = R1tmp + A_Scat(iTh, 1, iE1, iE3)*I2w(iTh) &
+                            + B_Scat(iTh, 1, iIdx, iIdx, iE1, iE3)*I1w(iTh) &
+                            + C_Scat(iTh, 1, iIdx, iIdx, iE1, iE3)*I0w(iTh)
+              R2tmp = R2tmp + A_Scat(iTh, 2, iE1, iE3)*I2w(iTh) &
+                            + B_Scat(iTh, 2, iIdx, iIdx, iE1, iE3)*I1w(iTh) &
+                            + C_Scat(iTh, 2, iIdx, iIdx, iE1, iE3)*I0w(iTh)
+              R3tmp = R3tmp + C_Scat(iTh, 3, iIdx, iIdx, iE1, iE3)*I0w(iTh)
             END DO
-          ELSE IF( ActiveA )THEN
-            CALL Compute_Is_Integrals_Row &
-              ( nTh, E_minus_Scat(:, iMP, iE1, iE3), wa_cos_theta, InvT, T, T2, T3, &
-                eta1, etap1, xi, IsSmallXi, fg, I0w(1:nTh), I1w(1:nTh), I2w(1:nTh) )
+          ELSE
             DO iTh = 1, nTh
-              R1a = R1a + A_Scat(iTh, 1, iE1, iE3)*I2w(iTh) &
-                        + B_Scat(iTh, 1, iIdx, iIdx, iE1, iE3)*I1w(iTh) &
-                        + C_Scat(iTh, 1, iIdx, iIdx, iE1, iE3)*I0w(iTh)
-              R2a = R2a + A_Scat(iTh, 2, iE1, iE3)*I2w(iTh) &
-                        + B_Scat(iTh, 2, iIdx, iIdx, iE1, iE3)*I1w(iTh) &
-                        + C_Scat(iTh, 2, iIdx, iIdx, iE1, iE3)*I0w(iTh)
-              R3a = R3a + C_Scat(iTh, 3, iIdx, iIdx, iE1, iE3)*I0w(iTh)
-            END DO
-          ELSE IF( ActiveB )THEN
-            CALL Compute_Is_Integrals_Row &
-              ( nTh, E_minus_Scat(:, iMP, iE1, iE3), wa_cos_theta, InvT, T, T2, T3, &
-                eta2, etap2, xi, IsSmallXi, fg, I0w(1:nTh), I1w(1:nTh), I2w(1:nTh) )
-            DO iTh = 1, nTh
-              R1b = R1b + A_Scat(iTh, 1, iE1, iE3)*I2w(iTh) &
-                        + B_Scat(iTh, 1, iIdx, iIdx, iE1, iE3)*I1w(iTh) &
-                        + C_Scat(iTh, 1, iIdx, iIdx, iE1, iE3)*I0w(iTh)
-              R2b = R2b + A_Scat(iTh, 2, iE1, iE3)*I2w(iTh) &
-                        + B_Scat(iTh, 2, iIdx, iIdx, iE1, iE3)*I1w(iTh) &
-                        + C_Scat(iTh, 2, iIdx, iIdx, iE1, iE3)*I0w(iTh)
-              R3b = R3b + C_Scat(iTh, 3, iIdx, iIdx, iE1, iE3)*I0w(iTh)
+              Em = E_minus_Scat(iTh, iMP, iE1, iE3)
+              IF( Em < 0.0_DP ) CYCLE
+              wTh = wa_cos_theta(iTh)
+              CALL Compute_Is_Integrals_Pre( Em * InvT, T, T2, T3, etaBath, etapBath, xi, IsSmallXi, fg, I0v, I1v, I2v )
+              I0v = I0v * wTh
+              I1v = I1v * wTh
+              I2v = I2v * wTh
+              R1tmp = R1tmp + A_Scat(iTh, 1, iE1, iE3)*I2v &
+                            + B_Scat(iTh, 1, iIdx, iIdx, iE1, iE3)*I1v &
+                            + C_Scat(iTh, 1, iIdx, iIdx, iE1, iE3)*I0v
+              R2tmp = R2tmp + A_Scat(iTh, 2, iE1, iE3)*I2v &
+                            + B_Scat(iTh, 2, iIdx, iIdx, iE1, iE3)*I1v &
+                            + C_Scat(iTh, 2, iIdx, iIdx, iE1, iE3)*I0v
+              R3tmp = R3tmp + C_Scat(iTh, 3, iIdx, iIdx, iE1, iE3)*I0v
             END DO
           END IF
-        ELSE
-          DO iTh = 1, nTh
-            Em = E_minus_Scat(iTh, iMP, iE1, iE3)
-            IF( Em < 0.0_DP ) CYCLE
-            wTh = wa_cos_theta(iTh)
-            IF( ActiveA )THEN
-              CALL Compute_Is_Integrals_Pre( Em * InvT, T, T2, T3, eta1, etap1, xi, IsSmallXi, fg, I0v, I1v, I2v )
-              I0v = I0v * wTh; I1v = I1v * wTh; I2v = I2v * wTh
-              R1a = R1a + A_Scat(iTh, 1, iE1, iE3)*I2v &
-                        + B_Scat(iTh, 1, iIdx, iIdx, iE1, iE3)*I1v &
-                        + C_Scat(iTh, 1, iIdx, iIdx, iE1, iE3)*I0v
-              R2a = R2a + A_Scat(iTh, 2, iE1, iE3)*I2v &
-                        + B_Scat(iTh, 2, iIdx, iIdx, iE1, iE3)*I1v &
-                        + C_Scat(iTh, 2, iIdx, iIdx, iE1, iE3)*I0v
-              R3a = R3a + C_Scat(iTh, 3, iIdx, iIdx, iE1, iE3)*I0v
-            END IF
-            IF( ActiveB )THEN
-              CALL Compute_Is_Integrals_Pre( Em * InvT, T, T2, T3, eta2, etap2, xi, IsSmallXi, fg, I0v, I1v, I2v )
-              I0v = I0v * wTh; I1v = I1v * wTh; I2v = I2v * wTh
-              R1b = R1b + A_Scat(iTh, 1, iE1, iE3)*I2v &
-                        + B_Scat(iTh, 1, iIdx, iIdx, iE1, iE3)*I1v &
-                        + C_Scat(iTh, 1, iIdx, iIdx, iE1, iE3)*I0v
-              R2b = R2b + A_Scat(iTh, 2, iE1, iE3)*I2v &
-                        + B_Scat(iTh, 2, iIdx, iIdx, iE1, iE3)*I1v &
-                        + C_Scat(iTh, 2, iIdx, iIdx, iE1, iE3)*I0v
-              R3b = R3b + C_Scat(iTh, 3, iIdx, iIdx, iE1, iE3)*I0v
-            END IF
-          END DO
-        END IF
+          IF( iBath == 1 )THEN
+            R1a = R1tmp
+            R2a = R2tmp
+            R3a = R3tmp
+          ELSE
+            R1b = R1tmp
+            R2b = R2tmp
+            R3b = R3tmp
+          END IF
+        END DO
 
         DO iS = 1, nS
-          RawProc = 1 + 12 * (iPart - 1) + 2 * (iS - 1)
-          idx1 = RawProc - iProcessMin + 1
+          iProcess = 1 + 12 * (iPart - 1) + 2 * (iS - 1)
+          idx1 = iProcess - iProcessMin + 1
           idx2 = idx1 + 1
           Val1 = MAX( 0.0_DP, (lam1(idx1)*R1a + lam2(idx1)*R2a + lam3(idx1)*R3a) * Scale0 )
           Val2 = MAX( 0.0_DP, (lam1(idx2)*R1b + lam2(idx2)*R2b + lam3(idx2)*R3b) * Scale0 )
@@ -1623,7 +1588,7 @@ CONTAINS
         END IF
       END IF
     END IF
-  END SUBROUTINE CalculateDirectLeptonPair_L0
+  END SUBROUTINE CalculateGeneralLeptonKernelPair_L0
 
 
   PURE SUBROUTINE EvalFGammaPairFromExp( xi, ExNegAbsXi, fg1, fg2 )
@@ -2018,11 +1983,6 @@ CONTAINS
   END SUBROUTINE CalculateAllRoutIntegrated
 
   SUBROUTINE CalculateAllR1R2R3( E1, E3, costh, T, Mu_e, Mu_mu, iE1, iE3, iTh, R1, R2, R3, NeedCase_Option )
-#if defined(WEAKLIB_OMP_OL)
-    !$OMP DECLARE TARGET
-#elif defined(WEAKLIB_OACC)
-    !$ACC ROUTINE SEQ
-#endif
     REAL(DP), INTENT(IN)  :: E1, E3, costh, T, Mu_e, Mu_mu
     INTEGER , INTENT(IN)  :: iE1, iE3, iTh
     REAL(DP), INTENT(OUT) :: R1(nDistinctCasesMax)
@@ -2089,11 +2049,6 @@ CONTAINS
   END SUBROUTINE CalculateAllR1R2R3
 
   SUBROUTINE CalculateR1R2R3( E1, E3, costh, A, B, C, I0_val, I1_val, I2_val, R1, R2, R3 )
-#if defined(WEAKLIB_OMP_OL)
-    !$OMP DECLARE TARGET
-#elif defined(WEAKLIB_OACC)
-    !$ACC ROUTINE SEQ
-#endif
 
     REAL(DP), INTENT(IN)  :: E1, E3, costh, I0_val, I1_val, I2_val
     REAL(DP), INTENT(IN)  :: A(2), B(2), C(3) ! Notice that A3 and B3 are identically zero
@@ -2153,11 +2108,6 @@ CONTAINS
   END SUBROUTINE SetChemPotDistinctCases
 
   SUBROUTINE CalculateDistinctI0I1I2( E1, E3, costh, T, Mu_e, Mu_mu, I0, I1, I2, NeedCase_Option )
-#if defined(WEAKLIB_OMP_OL)
-    !$OMP DECLARE TARGET
-#elif defined(WEAKLIB_OACC)
-    !$ACC ROUTINE SEQ
-#endif
 
     REAL(DP), INTENT(IN)  :: E1, E3, costh, T, Mu_e, Mu_mu
     REAL(DP), INTENT(OUT) :: I0(nDistinctCases), I1(nDistinctCases), I2(nDistinctCases)
