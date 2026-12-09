@@ -67,12 +67,9 @@ CONTAINS
         D_node = Ds(iD+iD_l-1)
         erad   = 3.0_dp * prad / D_node
         srad   = ( prad / D_node + erad ) / T_node / ( kmev * ergmev / rmu )
-        IF( ZeroMuon )THEN
-          CALL EvaluateLeptonGasPES( HelmTableMuons, T_node, D_node, 0.0_dp, P_mu, E_mu, S_mu )
-        END IF
         DO iY_l = 1, 2
           CALL EvaluateLeptonGasPES( HelmTableElectrons, T_node, D_node, YeNodes(iY_l), P_el, E_el, S_el )
-          IF( .NOT. ZeroMuon )THEN
+          IF( .NOT. ZeroMuon .OR. iY_l == 1 )THEN
             CALL EvaluateLeptonGasPES( HelmTableMuons, T_node, D_node, YmNodes(iY_l), P_mu, E_mu, S_mu )
           END IF
           P_lp = ( prad + P_el ) + P_mu

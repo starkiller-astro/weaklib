@@ -34,7 +34,7 @@ MODULE wlSemiLeptonicOpacityModule2D
   PUBLIC :: AmpCoeffsType, Calc_AmpCoeffs, Calc_Ampsq
   PUBLIC :: Range_pn, Range_pn_D, Ebounds, Ebounds_D, FD, FDPair, gauleg
   PUBLIC :: opacity_unit_factor
-  PUBLIC :: OpacityCC2D, OpacityCC2D_Spectrum, OpacityCC2D_Reactions
+  PUBLIC :: OpacityCC2D, OpacityCC2D_Spectrum, OpacityCC2D_Reactions, OpacityCC2D_SingleReaction
 
 CONTAINS
 
@@ -131,6 +131,54 @@ CONTAINS
 
     Error = 0
   END SUBROUTINE OpacityCC2D_Reactions
+
+
+  SUBROUTINE OpacityCC2D_SingleReaction &
+    ( IncludeCorrections, ReactionIndex, Enu, T, InvT, MuL, MuN, MuP, &
+      MassL, MassN, MassP, UN, UP, Coeffs, nQuad, Nodes, Weights, Absorption, Error )
+
+    ! Evaluate a single method-2 absorption reaction (ReactionIndex = 1, 2, or 3)
+    ! at one neutrino energy Enu using caller-precomputed InvT = 1/T and Coeffs
+    ! (Coeffs1 for Reaction 1, Coeffs23 for Reactions 2 and 3). Enables 3x finer
+    ! GPU COLLAPSE(3) dispatch over (iX, iN_E, iReaction) without R1/R2/R3
+    ! intra-thread serialization or R3 wavefront stalls.
+    INTEGER,             INTENT(in)  :: IncludeCorrections(3), ReactionIndex, nQuad
+    REAL(DP),            INTENT(in)  :: Enu, T, InvT, MuL, MuN, MuP
+    REAL(DP),            INTENT(in)  :: MassL, MassN, MassP, UN, UP
+    TYPE(AmpCoeffsType), INTENT(in)  :: Coeffs
+    REAL(DP),            INTENT(in)  :: Nodes(nQuad), Weights(nQuad)
+    REAL(DP),            INTENT(out) :: Absorption
+    INTEGER,             INTENT(out) :: Error
+#if defined(WEAKLIB_OMP_OL)
+    !$OMP DECLARE TARGET
+#elif defined(WEAKLIB_OACC)
+    !$ACC ROUTINE SEQ
+#endif
+
+    Absorption = 0.0_DP
+    Error = 1
+    IF( Enu <= 0.0_DP ) RETURN
+
+    SELECT CASE( ReactionIndex )
+    CASE( 1 )
+      CALL Integral_2D_Core &
+        ( Enu, T, InvT, MassN, MassL, MassP, UN, UP, MuN, MuL, MuP, &
+          1, IncludeCorrections, Coeffs, nQuad, Nodes, Weights, Absorption )
+    CASE( 2 )
+      CALL Integral_2D_Core &
+        ( Enu, T, InvT, MassP, MassL, MassN, UP, UN, MuP, -MuL, MuN, &
+          2, IncludeCorrections, Coeffs, nQuad, Nodes, Weights, Absorption )
+    CASE( 3 )
+      CALL Integral_2D_D_Core &
+        ( Enu, T, InvT, MassP, MassL, MassN, UP, UN, MuP, MuL, MuN, &
+          3, IncludeCorrections, Coeffs, nQuad, Nodes, Weights, Absorption )
+    CASE DEFAULT
+      RETURN
+    END SELECT
+
+    IF( Absorption < 0.0_DP ) RETURN
+    Error = 0
+  END SUBROUTINE OpacityCC2D_SingleReaction
 
 
   SUBROUTINE OpacityCC2D_Spectrum &

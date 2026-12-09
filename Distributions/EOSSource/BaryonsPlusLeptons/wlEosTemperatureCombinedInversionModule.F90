@@ -150,12 +150,9 @@ CONTAINS
         D_node = Ds(iD+iD_l-1)
         erad   = 3.0_dp * prad / D_node
         srad   = ( prad / D_node + erad ) / T_eval / ( kmev * ergmev / rmu )
-        IF( ZeroMuon )THEN
-          CALL EvaluateLeptonGasPES( HelmTableMuons, T_eval, D_node, 0.0_dp, P_mu, E_mu, S_mu )
-        END IF
         DO iY_l = 1, 2
           CALL EvaluateLeptonGasPES( HelmTableElectrons, T_eval, D_node, YeNodes(iY_l), P_el, E_el, S_el )
-          IF( .NOT. ZeroMuon )THEN
+          IF( .NOT. ZeroMuon .OR. iY_l == 1 )THEN
             CALL EvaluateLeptonGasPES( HelmTableMuons, T_eval, D_node, YmNodes(iY_l), P_mu, E_mu, S_mu )
           END IF
           IF( IsLinearBaryon )THEN
@@ -288,11 +285,10 @@ CONTAINS
             i_b     = iEval
             T_b     = T_eval
             X_b     = X_eval
-          ELSE
-            T_c     = T_eval
-            X_c     = X_eval
           END IF
-          IF( iEval >= SizeTs - 1 )THEN
+          T_c = T_eval
+          X_c = X_eval
+          IF( iEval >= SizeTs )THEN
             IF( d_i >= SizeTs )THEN
               Error = 13
 #if !defined(WEAKLIB_OMP_OL) && !defined(WEAKLIB_OACC)
