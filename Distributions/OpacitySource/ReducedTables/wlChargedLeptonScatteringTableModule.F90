@@ -12,15 +12,15 @@ MODULE wlChargedLeptonScatteringTableModule
   PRIVATE
   INTEGER :: ScatteringSlot(2)=0
   LOGICAL, PUBLIC :: ElectronScatteringTableReady=.FALSE.,MuonScatteringTableReady=.FALSE.
-  REAL(DP), ALLOCATABLE :: LogTemperature(:),ChemicalCoordinate(:)
-  REAL(DP), ALLOCATABLE :: LogNumberKernel(:,:,:,:,:,:),AngularRatio(:,:,:,:,:,:),EnergyOrigin(:,:,:)
+  REAL(DP), ALLOCATABLE :: ScatLogTemperature(:),ScatChemicalCoordinate(:)
+  REAL(DP), ALLOCATABLE :: LogNumberKernel(:,:,:,:,:,:),AngularRatio(:,:,:,:,:,:),ScatEnergyOrigin(:,:,:)
   REAL(DP) :: FourthCurrentRatio(2)=0.0_DP
 #if defined(WEAKLIB_OMP_OL)
-    !$OMP DECLARE TARGET(ElectronScatteringTableReady,MuonScatteringTableReady,LogTemperature,ChemicalCoordinate, &
-    !$OMP   LogNumberKernel,AngularRatio,EnergyOrigin,FourthCurrentRatio,ScatteringSlot)
+    !$OMP DECLARE TARGET(ElectronScatteringTableReady,MuonScatteringTableReady,ScatLogTemperature,ScatChemicalCoordinate, &
+    !$OMP   LogNumberKernel,AngularRatio,ScatEnergyOrigin,FourthCurrentRatio,ScatteringSlot)
 #elif defined(WEAKLIB_OACC)
-    !$ACC DECLARE CREATE(ElectronScatteringTableReady,MuonScatteringTableReady,LogTemperature,ChemicalCoordinate, &
-    !$ACC   LogNumberKernel,AngularRatio,EnergyOrigin,FourthCurrentRatio,ScatteringSlot)
+    !$ACC DECLARE CREATE(ElectronScatteringTableReady,MuonScatteringTableReady,ScatLogTemperature,ScatChemicalCoordinate, &
+    !$ACC   LogNumberKernel,AngularRatio,ScatEnergyOrigin,FourthCurrentRatio,ScatteringSlot)
 #endif
   PUBLIC :: PrepareChargedLeptonScatteringTables,FinalizeChargedLeptonScatteringTables
   PUBLIC :: InterpolateElectronScatteringTable,InterpolateMuonScatteringTable
@@ -36,11 +36,11 @@ CONTAINS
 #endif
     IF(.NOT.ALLOCATED(LogNumberKernel))RETURN
 #if defined(WEAKLIB_OMP_OL)
-    !$OMP TARGET EXIT DATA MAP(delete:LogTemperature,ChemicalCoordinate,LogNumberKernel,AngularRatio,EnergyOrigin)
+    !$OMP TARGET EXIT DATA MAP(delete:ScatLogTemperature,ScatChemicalCoordinate,LogNumberKernel,AngularRatio,ScatEnergyOrigin)
 #elif defined(WEAKLIB_OACC)
-    !$ACC EXIT DATA DELETE(LogTemperature,ChemicalCoordinate,LogNumberKernel,AngularRatio,EnergyOrigin)
+    !$ACC EXIT DATA DELETE(ScatLogTemperature,ScatChemicalCoordinate,LogNumberKernel,AngularRatio,ScatEnergyOrigin)
 #endif
-    DEALLOCATE(LogTemperature,ChemicalCoordinate,LogNumberKernel,AngularRatio,EnergyOrigin)
+    DEALLOCATE(ScatLogTemperature,ScatChemicalCoordinate,LogNumberKernel,AngularRatio,ScatEnergyOrigin)
     ElectronScatteringTableReady=.FALSE.;MuonScatteringTableReady=.FALSE.
 #if defined(WEAKLIB_OMP_OL)
     !$OMP TARGET UPDATE TO(ElectronScatteringTableReady,MuonScatteringTableReady)
@@ -76,12 +76,12 @@ CONTAINS
       EtaCount=EtaCount+1;Eta(EtaCount)=MIN(8192.0_DP,Eta(EtaCount-1)*Ratio)
     END DO
     NH=EtaCount
-    ALLOCATE(LogTemperature(NT),ChemicalCoordinate(NH))
-    ALLOCATE(LogNumberKernel(NE,NE,NT,NH,3,NF),AngularRatio(NE,NE,NT,NH,4,NF),EnergyOrigin(NE,NE,NF))
-    O=SourceAxisOffset(3,First);LogTemperature=SourceAxes(O:O+NT-1)
+    ALLOCATE(ScatLogTemperature(NT),ScatChemicalCoordinate(NH))
+    ALLOCATE(LogNumberKernel(NE,NE,NT,NH,3,NF),AngularRatio(NE,NE,NT,NH,4,NF),ScatEnergyOrigin(NE,NE,NF))
+    O=SourceAxisOffset(3,First);ScatLogTemperature=SourceAxes(O:O+NT-1)
     O=SourceAxisOffset(4,First);Xi=SourceAxes(O:O+NXi-1)
-    ChemicalCoordinate=LOG(1.0_DP+Eta(1:NH))
-    LogNumberKernel=0.0_DP;AngularRatio=0.0_DP;EnergyOrigin=0.0_DP
+    ScatChemicalCoordinate=LOG(1.0_DP+Eta(1:NH))
+    LogNumberKernel=0.0_DP;AngularRatio=0.0_DP;ScatEnergyOrigin=0.0_DP
     SF=0
     DO Family=1,2
     ID=4*Family
@@ -101,7 +101,7 @@ CONTAINS
           END BLOCK
         END IF
     O=SourceAxisOffset(3,ID)
-    IF(ANY(SourceAxes(O:O+NT-1)/=LogTemperature))THEN
+    IF(ANY(SourceAxes(O:O+NT-1)/=ScatLogTemperature))THEN
           IF(PRESENT(Error_Option))THEN
             Error_Option=1
             CALL FinalizeChargedLeptonScatteringTables
@@ -130,13 +130,13 @@ CONTAINS
     DO K=1,NT
     DO J=1,NE
     DO I=1,J
-      T=EXP(LogTemperature(K))
+      T=EXP(ScatLogTemperature(K))
       IF(K==1)THEN
-        EnergyOrigin(I,J,SF)=MinimumLeptonEnergy(EXP(SourceAxes(SourceAxisOffset(1,ID)+J-1)), &
+        ScatEnergyOrigin(I,J,SF)=MinimumLeptonEnergy(EXP(SourceAxes(SourceAxisOffset(1,ID)+J-1)), &
           EXP(SourceAxes(SourceAxisOffset(2,ID)+I-1)),Mass,Mass,.FALSE.)
-        EnergyOrigin(J,I,SF)=EnergyOrigin(I,J,SF)
+        ScatEnergyOrigin(J,I,SF)=ScatEnergyOrigin(I,J,SF)
       END IF
-      Origin=EnergyOrigin(I,J,SF)/T
+      Origin=ScatEnergyOrigin(I,J,SF)/T
       Address=SourceOffset(ID)+6_INT64*(J-1+NE*(I-1))+StrideT*(K-1)
       DO H=1,NXi
         Work(:,H)=SourceValues(Address+StrideXi*(H-1):Address+StrideXi*(H-1)+5)
@@ -197,10 +197,10 @@ CONTAINS
     IF(Family==2)MuonScatteringTableReady=.TRUE.
     END DO
 #if defined(WEAKLIB_OMP_OL)
-    !$OMP TARGET ENTER DATA MAP(to:LogTemperature,ChemicalCoordinate,LogNumberKernel,AngularRatio,EnergyOrigin)
+    !$OMP TARGET ENTER DATA MAP(to:ScatLogTemperature,ScatChemicalCoordinate,LogNumberKernel,AngularRatio,ScatEnergyOrigin)
     !$OMP TARGET UPDATE TO(ElectronScatteringTableReady,MuonScatteringTableReady,FourthCurrentRatio,ScatteringSlot)
 #elif defined(WEAKLIB_OACC)
-    !$ACC ENTER DATA COPYIN(LogTemperature,ChemicalCoordinate,LogNumberKernel,AngularRatio,EnergyOrigin)
+    !$ACC ENTER DATA COPYIN(ScatLogTemperature,ScatChemicalCoordinate,LogNumberKernel,AngularRatio,ScatEnergyOrigin)
     !$ACC UPDATE DEVICE(ElectronScatteringTableReady,MuonScatteringTableReady,FourthCurrentRatio,ScatteringSlot)
 #endif
   END SUBROUTINE PrepareChargedLeptonScatteringTables
@@ -217,7 +217,7 @@ CONTAINS
     INTEGER :: IT(SIZE(T)),IH(SIZE(T)),Swap(SIZE(T)),PointIdx(NPoints),A,X,I,J,C,S,NE,NT,NH,NC,NL
     REAL(DP) :: UT(SIZE(T)),UH(SIZE(T)),L,H,V(4),F,Q
     NE=SIZE(Phi,1);NC=SIZE(Phi,3);NL=SIZE(Phi,5)
-    NT=SIZE(LogTemperature);NH=SIZE(ChemicalCoordinate);FailureCode=0_INT64
+    NT=SIZE(ScatLogTemperature);NH=SIZE(ScatChemicalCoordinate);FailureCode=0_INT64
     IT=0;IH=0;Swap=0;UT=0.0_DP;UH=0.0_DP
     IF(PRESENT(Indices))THEN
       PointIdx(1:NPoints)=Indices(1:NPoints)
@@ -239,11 +239,11 @@ CONTAINS
       IF(.NOT.Active(X))CYCLE
       IF(T(X)<=0.0_DP)CYCLE
       L=LOG(T(X));H=LOG(1.0_DP+ABS(Mu(X))/T(X))
-      IF(L<LogTemperature(1) .OR. L>LogTemperature(NT))CYCLE
-      IF(H>ChemicalCoordinate(NH))CYCLE
-      IT(X)=MAX(1,Index1D(L,LogTemperature,NT));IH(X)=MAX(1,Index1D(H,ChemicalCoordinate,NH))
-      UT(X)=(L-LogTemperature(IT(X)))/(LogTemperature(IT(X)+1)-LogTemperature(IT(X)))
-      UH(X)=(H-ChemicalCoordinate(IH(X)))/(ChemicalCoordinate(IH(X)+1)-ChemicalCoordinate(IH(X)))
+      IF(L<ScatLogTemperature(1) .OR. L>ScatLogTemperature(NT))CYCLE
+      IF(H>ScatChemicalCoordinate(NH))CYCLE
+      IT(X)=MAX(1,Index1D(L,ScatLogTemperature,NT));IH(X)=MAX(1,Index1D(H,ScatChemicalCoordinate,NH))
+      UT(X)=(L-ScatLogTemperature(IT(X)))/(ScatLogTemperature(IT(X)+1)-ScatLogTemperature(IT(X)))
+      UH(X)=(H-ScatChemicalCoordinate(IH(X)))/(ScatChemicalCoordinate(IH(X)+1)-ScatChemicalCoordinate(IH(X)))
       IF(Mu(X)<0.0_DP)Swap(X)=1
     END DO
 #if defined(WEAKLIB_OMP_OL)
@@ -301,7 +301,7 @@ CONTAINS
     INTEGER :: IT(SIZE(T)),IH(SIZE(T)),Swap(SIZE(T)),PointIdx(NPoints),A,X,I,J,C,S,NE,NT,NH,NC,NL
     REAL(DP) :: UT(SIZE(T)),UH(SIZE(T)),L,H,V(4),F,Q,Eta,Xp,Xm,OccP,OccM,Z,Native,LogScale
     NE=SIZE(Phi,1);NC=4;NL=1
-    NT=SIZE(LogTemperature);NH=SIZE(ChemicalCoordinate);FailureCode=0_INT64
+    NT=SIZE(ScatLogTemperature);NH=SIZE(ScatChemicalCoordinate);FailureCode=0_INT64
     IT=0;IH=0;Swap=0;UT=0.0_DP;UH=0.0_DP
     IF(PRESENT(Indices))THEN
       PointIdx(1:NPoints)=Indices(1:NPoints)
@@ -323,11 +323,11 @@ CONTAINS
       IF(.NOT.Active(X))CYCLE
       IF(T(X)<=0.0_DP)CYCLE
       L=LOG(T(X));H=LOG(1.0_DP+ABS(Mu(X))/T(X))
-      IF(L<LogTemperature(1) .OR. L>LogTemperature(NT))CYCLE
-      IF(H>ChemicalCoordinate(NH))CYCLE
-      IT(X)=MAX(1,Index1D(L,LogTemperature,NT));IH(X)=MAX(1,Index1D(H,ChemicalCoordinate,NH))
-      UT(X)=(L-LogTemperature(IT(X)))/(LogTemperature(IT(X)+1)-LogTemperature(IT(X)))
-      UH(X)=(H-ChemicalCoordinate(IH(X)))/(ChemicalCoordinate(IH(X)+1)-ChemicalCoordinate(IH(X)))
+      IF(L<ScatLogTemperature(1) .OR. L>ScatLogTemperature(NT))CYCLE
+      IF(H>ScatChemicalCoordinate(NH))CYCLE
+      IT(X)=MAX(1,Index1D(L,ScatLogTemperature,NT));IH(X)=MAX(1,Index1D(H,ScatChemicalCoordinate,NH))
+      UT(X)=(L-ScatLogTemperature(IT(X)))/(ScatLogTemperature(IT(X)+1)-ScatLogTemperature(IT(X)))
+      UH(X)=(H-ScatChemicalCoordinate(IH(X)))/(ScatChemicalCoordinate(IH(X)+1)-ScatChemicalCoordinate(IH(X)))
       IF(Mu(X)<0.0_DP)Swap(X)=1
     END DO
 #if defined(WEAKLIB_OMP_OL)
@@ -362,7 +362,7 @@ CONTAINS
       END DO
       IF(NC==4)V(4)=V(3)+FourthCurrentRatio(2)*(V(2)-V(1))
       Eta=ABS(Mu(X))/T(X)
-      Xp=Eta-EnergyOrigin(I,J,ScatteringSlot(2))/T(X);Xm=-Eta-EnergyOrigin(I,J,ScatteringSlot(2))/T(X)
+      Xp=Eta-ScatEnergyOrigin(I,J,ScatteringSlot(2))/T(X);Xm=-Eta-ScatEnergyOrigin(I,J,ScatteringSlot(2))/T(X)
       Z=EXP(-ABS(Xp));OccP=MERGE(1.0_DP,Z,Xp>=0.0_DP)/(1.0_DP+Z)
       Z=EXP(-ABS(Xm));OccM=MERGE(1.0_DP,Z,Xm>=0.0_DP)/(1.0_DP+Z)
       F=OccP+OccM
@@ -403,8 +403,8 @@ CONTAINS
     FailureCode = 0_INT64
     NE = SIZE( Phi, 1 )
     NC = SIZE( Phi, 3 )
-    NT = SIZE( LogTemperature )
-    NH = SIZE( ChemicalCoordinate )
+    NT = SIZE( ScatLogTemperature )
+    NH = SIZE( ScatChemicalCoordinate )
     Slot = ScatteringSlot(1)
 
     ScaleVal = 1.0_DP
@@ -416,15 +416,15 @@ CONTAINS
     END IF
     L = LOG( T )
     H = LOG( 1.0_DP + ABS( Mu ) / T )
-    IF ( L < LogTemperature(1) .OR. L > LogTemperature(NT) .OR. H > ChemicalCoordinate(NH) ) THEN
+    IF ( L < ScatLogTemperature(1) .OR. L > ScatLogTemperature(NT) .OR. H > ScatChemicalCoordinate(NH) ) THEN
       FailureCode = 1_INT64
       RETURN
     END IF
 
-    IT   = MAX( 1, Index1D( L, LogTemperature, NT ) )
-    IH   = MAX( 1, Index1D( H, ChemicalCoordinate, NH ) )
-    UT   = ( L - LogTemperature(IT) ) / ( LogTemperature(IT+1) - LogTemperature(IT) )
-    UH   = ( H - ChemicalCoordinate(IH) ) / ( ChemicalCoordinate(IH+1) - ChemicalCoordinate(IH) )
+    IT   = MAX( 1, Index1D( L, ScatLogTemperature, NT ) )
+    IH   = MAX( 1, Index1D( H, ScatChemicalCoordinate, NH ) )
+    UT   = ( L - ScatLogTemperature(IT) ) / ( ScatLogTemperature(IT+1) - ScatLogTemperature(IT) )
+    UH   = ( H - ScatChemicalCoordinate(IH) ) / ( ScatChemicalCoordinate(IH+1) - ScatChemicalCoordinate(IH) )
     OmT  = 1.0_DP - UT
     OmH  = 1.0_DP - UH
     w00  = OmT * OmH * Ln10
@@ -473,8 +473,8 @@ CONTAINS
     FailureCode = 0_INT64
     NE = SIZE( Phi, 1 )
     NS = SIZE( Phi, 3 )
-    NT = SIZE( LogTemperature )
-    NH = SIZE( ChemicalCoordinate )
+    NT = SIZE( ScatLogTemperature )
+    NH = SIZE( ScatChemicalCoordinate )
     Slot = ScatteringSlot(2)
 
     IF ( T <= 0.0_DP .OR. Slot == 0 ) THEN
@@ -483,15 +483,15 @@ CONTAINS
     END IF
     L = LOG( T )
     H = LOG( 1.0_DP + ABS( Mu ) / T )
-    IF ( L < LogTemperature(1) .OR. L > LogTemperature(NT) .OR. H > ChemicalCoordinate(NH) ) THEN
+    IF ( L < ScatLogTemperature(1) .OR. L > ScatLogTemperature(NT) .OR. H > ScatChemicalCoordinate(NH) ) THEN
       FailureCode = 1_INT64
       RETURN
     END IF
 
-    IT   = MAX( 1, Index1D( L, LogTemperature, NT ) )
-    IH   = MAX( 1, Index1D( H, ChemicalCoordinate, NH ) )
-    UT   = ( L - LogTemperature(IT) ) / ( LogTemperature(IT+1) - LogTemperature(IT) )
-    UH   = ( H - ChemicalCoordinate(IH) ) / ( ChemicalCoordinate(IH+1) - ChemicalCoordinate(IH) )
+    IT   = MAX( 1, Index1D( L, ScatLogTemperature, NT ) )
+    IH   = MAX( 1, Index1D( H, ScatChemicalCoordinate, NH ) )
+    UT   = ( L - ScatLogTemperature(IT) ) / ( ScatLogTemperature(IT+1) - ScatLogTemperature(IT) )
+    UH   = ( H - ScatChemicalCoordinate(IH) ) / ( ScatChemicalCoordinate(IH+1) - ScatChemicalCoordinate(IH) )
     OmT  = 1.0_DP - UT
     OmH  = 1.0_DP - UH
     w00  = OmT * OmH * Ln10
@@ -513,8 +513,8 @@ CONTAINS
         END DO
         V(4) = V(3) + FourthCurrentRatio(2) * ( V(2) - V(1) )
 
-        Xp   =  Eta - EnergyOrigin(I,J,Slot) * InvT
-        Xm   = -Eta - EnergyOrigin(I,J,Slot) * InvT
+        Xp   =  Eta - ScatEnergyOrigin(I,J,Slot) * InvT
+        Xm   = -Eta - ScatEnergyOrigin(I,J,Slot) * InvT
         Z    = EXP( -ABS( Xp ) )
         OccP = MERGE( 1.0_DP, Z, Xp >= 0.0_DP ) / ( 1.0_DP + Z )
         Z    = EXP( -ABS( Xm ) )
