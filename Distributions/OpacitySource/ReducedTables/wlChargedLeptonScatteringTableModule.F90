@@ -25,6 +25,7 @@ MODULE wlChargedLeptonScatteringTableModule
   PUBLIC :: PrepareChargedLeptonScatteringTables,FinalizeChargedLeptonScatteringTables
   PUBLIC :: InterpolateElectronScatteringTable,InterpolateMuonScatteringTable
   PUBLIC :: InterpolateElectronScatteringTable_Point,InterpolateMuonScatteringTable_Point
+  PUBLIC :: LocateChargedLeptonScatteringCell_Point,InterpolateChargedLeptonScatteringTable_Pair
 CONTAINS
   SUBROUTINE FinalizeChargedLeptonScatteringTables
     ScatteringSlot=0
@@ -538,4 +539,139 @@ CONTAINS
       END DO
     END DO
   END SUBROUTINE InterpolateMuonScatteringTable_Point
+
+
+  SUBROUTINE LocateChargedLeptonScatteringCell_Point &
+    ( iChannel, T, Mu, IT, IH, Swap, w00, w10, w01, w11, InvT, Eta, FailureCode )
+    ! Single-point, device-callable cell locator for the electron (iChannel=1) or
+    ! muon (iChannel=2) scattering table. Computes bilinear log-T / eta weights
+    ! once per spatial point for parallel per-(I,J) pair interpolation.
+#if defined(WEAKLIB_OMP_OL)
+    !$OMP DECLARE TARGET
+#elif defined(WEAKLIB_OACC)
+    !$ACC ROUTINE SEQ
+#endif
+    INTEGER,        INTENT(in)  :: iChannel
+    REAL(DP),       INTENT(in)  :: T, Mu
+    INTEGER,        INTENT(out) :: IT, IH, Swap
+    REAL(DP),       INTENT(out) :: w00, w10, w01, w11, InvT, Eta
+    INTEGER(INT64), INTENT(out) :: FailureCode
+
+    INTEGER  :: NT, NH, Slot
+    REAL(DP) :: UT, UH, OmT, OmH, L, H
+    REAL(DP), PARAMETER :: Ln10 = LOG( 10.0_DP )
+
+    IT          = 1
+    IH          = 1
+    Swap        = 0
+    w00         = 0.0_DP
+    w10         = 0.0_DP
+    w01         = 0.0_DP
+    w11         = 0.0_DP
+    InvT        = 0.0_DP
+    Eta         = 0.0_DP
+    FailureCode = 0_INT64
+
+    IF ( iChannel < 1 .OR. iChannel > 2 ) THEN
+      FailureCode = 1_INT64
+      RETURN
+    END IF
+    NT   = SIZE( ScatLogTemperature )
+    NH   = SIZE( ScatChemicalCoordinate )
+    Slot = ScatteringSlot(iChannel)
+    IF ( T <= 0.0_DP .OR. Slot == 0 ) THEN
+      FailureCode = 1_INT64
+      RETURN
+    END IF
+    L = LOG( T )
+    H = LOG( 1.0_DP + ABS( Mu ) / T )
+    IF ( L < ScatLogTemperature(1) .OR. L > ScatLogTemperature(NT) &
+         .OR. H > ScatChemicalCoordinate(NH) ) THEN
+      FailureCode = 1_INT64
+      RETURN
+    END IF
+
+    IT   = MAX( 1, Index1D( L, ScatLogTemperature, NT ) )
+    IH   = MAX( 1, Index1D( H, ScatChemicalCoordinate, NH ) )
+    UT   = ( L - ScatLogTemperature(IT) ) / ( ScatLogTemperature(IT+1) - ScatLogTemperature(IT) )
+    UH   = ( H - ScatChemicalCoordinate(IH) ) / ( ScatChemicalCoordinate(IH+1) - ScatChemicalCoordinate(IH) )
+    OmT  = 1.0_DP - UT
+    OmH  = 1.0_DP - UH
+    w00  = OmT * OmH * Ln10
+    w10  = UT  * OmH * Ln10
+    w01  = OmT * UH  * Ln10
+    w11  = UT  * UH  * Ln10
+    Swap = MERGE( 1, 0, Mu < 0.0_DP )
+    InvT = 1.0_DP / T
+    Eta  = ABS( Mu ) * InvT
+  END SUBROUTINE LocateChargedLeptonScatteringCell_Point
+
+
+  SUBROUTINE InterpolateChargedLeptonScatteringTable_Pair &
+    ( iChannel, I, J, NS, IT, IH, Swap, w00, w10, w01, w11, InvT, Eta, MagnitudeScale, PhiPair )
+    ! Single-(I,J) pair, device-callable interpolation from the electron (iChannel=1)
+    ! or muon (iChannel=2) scattering table using precomputed cell weights from
+    ! LocateChargedLeptonScatteringCell_Point. Requires 1 <= I <= J <= NE.
+#if defined(WEAKLIB_OMP_OL)
+    !$OMP DECLARE TARGET
+#elif defined(WEAKLIB_OACC)
+    !$ACC ROUTINE SEQ
+#endif
+    INTEGER,  INTENT(in)  :: iChannel, I, J, NS, IT, IH, Swap
+    REAL(DP), INTENT(in)  :: w00, w10, w01, w11, InvT, Eta, MagnitudeScale
+    REAL(DP), INTENT(out) :: PhiPair(NS)
+
+    INTEGER  :: C, S, Slot
+    REAL(DP) :: V(4), F, Xp, Xm, OccP, OccM, Z, Native, LogScale
+
+    PhiPair = 0.0_DP
+    Slot    = ScatteringSlot(iChannel)
+    V       = 0.0_DP
+
+    IF ( iChannel == 1 ) THEN
+      DO C = 1, MIN( 3, NS )
+        V(C) = EXP( w00 * LogNumberKernel(I,J,IT,  IH,  C,Slot) &
+                  + w10 * LogNumberKernel(I,J,IT+1,IH,  C,Slot) &
+                  + w01 * LogNumberKernel(I,J,IT,  IH+1,C,Slot) &
+                  + w11 * LogNumberKernel(I,J,IT+1,IH+1,C,Slot) )
+      END DO
+      IF ( NS == 4 ) V(4) = V(3) + FourthCurrentRatio(1) * ( V(2) - V(1) )
+      DO C = 1, NS
+        S = C
+        IF ( Swap == 1 ) S = MERGE( C + 1, C - 1, MOD( C, 2 ) == 1 )
+        PhiPair(C) = MagnitudeScale * V(S)
+      END DO
+    ELSE
+      DO C = 1, 3
+        V(C) = EXP( w00 * LogNumberKernel(I,J,IT,  IH,  C,Slot) &
+                  + w10 * LogNumberKernel(I,J,IT+1,IH,  C,Slot) &
+                  + w01 * LogNumberKernel(I,J,IT,  IH+1,C,Slot) &
+                  + w11 * LogNumberKernel(I,J,IT+1,IH+1,C,Slot) )
+      END DO
+      V(4) = V(3) + FourthCurrentRatio(2) * ( V(2) - V(1) )
+
+      Xp   =  Eta - ScatEnergyOrigin(I,J,Slot) * InvT
+      Xm   = -Eta - ScatEnergyOrigin(I,J,Slot) * InvT
+      Z    = EXP( -ABS( Xp ) )
+      OccP = MERGE( 1.0_DP, Z, Xp >= 0.0_DP ) / ( 1.0_DP + Z )
+      Z    = EXP( -ABS( Xm ) )
+      OccM = MERGE( 1.0_DP, Z, Xm >= 0.0_DP ) / ( 1.0_DP + Z )
+      F    = OccP + OccM
+      IF ( MAX( Xp, Xm ) < -600.0_DP ) THEN
+        LogScale = MAX( Xp, Xm ) + LOG( 1.0_DP + EXP( -ABS( Xp - Xm ) ) )
+      ELSE
+        LogScale = 0.0_DP
+      END IF
+
+      DO S = 1, NS
+        C = MERGE( 3, 4, MOD( S, 2 ) == 1 )
+        IF ( S == 3 ) C = 1
+        IF ( S == 4 ) C = 2
+        IF ( Swap == 1 ) C = MERGE( C + 1, C - 1, MOD( C, 2 ) == 1 )
+        Native = F * V(C)
+        IF ( MAX( Xp, Xm ) < -600.0_DP .AND. V(C) > 0.0_DP ) Native = EXP( LOG( V(C) ) + LogScale )
+        PhiPair(S) = MagnitudeScale * Native
+      END DO
+    END IF
+  END SUBROUTINE InterpolateChargedLeptonScatteringTable_Pair
 END MODULE wlChargedLeptonScatteringTableModule
