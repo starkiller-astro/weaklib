@@ -54,6 +54,7 @@ PROGRAM wlCreateOpacityTable
       GetIndexAndDelta_Lin, &
       GetIndexAndDelta_Log
   USE wlGridModule, ONLY: &
+      CopyGrid,           &
       MakeLogGrid,        &
       MakeLinearGrid,     &
       MakeGeometricGrid
@@ -213,14 +214,17 @@ IMPLICIT NONE
 !---------------------------------------------------------------------
 ! Set E grid limits
 !---------------------------------------------------------------------
+   ! Standard logarithmic energy grid for EmAb, Iso, NES, Pair, and Brem
    INTEGER,  PARAMETER     :: nPointsE = 40
-!   !-- Logarithmically spaced grid points
-!   REAL(dp), PARAMETER     :: Emin = 1.0d-01 !lowest energy point
-!   REAL(dp), PARAMETER     :: Emax = 3.0d+02 !highest energy point
-   !-- Geometrically spaced cells
-   REAL(dp), PARAMETER     ::  Emin = 0.0d+00 !lower face of first energy cell
-   REAL(dp), PARAMETER     ::  Emax = 3.2d+02 !upper face of last energy cell
-   REAL(dp), PARAMETER     :: dEmin = 0.2d+00 !min energy bin width
+   REAL(dp), PARAMETER     :: Emin = 1.0d-01 ! lowest energy point [MeV]
+   REAL(dp), PARAMETER     :: Emax = 3.0d+02 ! highest energy point [MeV]
+
+   ! Geometrically spaced energy cells for NNS (scatnrgn_weaklib requires
+   ! contiguous cell edges EnergyGrid_NNS % Edge(1:nPointsE_NNS+1))
+   INTEGER,  PARAMETER     :: nPointsE_NNS = 40
+   REAL(dp), PARAMETER     :: Emin_NNS  = 0.0d+00 ! lower face of first cell [MeV]
+   REAL(dp), PARAMETER     :: Emax_NNS  = 3.2d+02 ! upper face of last cell [MeV]
+   REAL(dp), PARAMETER     :: dEmin_NNS = 0.2d+00 ! minimum energy bin width [MeV]
 
 !---------------------------------------------------------------------
 ! Set Eta grid limits
@@ -249,8 +253,8 @@ IMPLICIT NONE
    !                                            phi0_nub_n, phi1_nub_n, &
    !                                            phi0_nu_p,  phi1_nu_p, &
    !                                            phi0_nub_p, phi1_nub_p
-   REAL(dp), DIMENSION(nPointsE, nPointsE) :: phi0_n,  phi1_n, &
-                                              phi0_p,  phi1_p
+   REAL(dp), DIMENSION(nPointsE_NNS, nPointsE_NNS) :: phi0_n,  phi1_n, &
+                                                      phi0_p,  phi1_p
    REAL(dp), DIMENSION(nPointsE, nPointsE) :: H0i, H0ii, H1i, H1ii
    REAL(dp)                                :: j0i, j0ii, j1i, j1ii
 
@@ -307,7 +311,8 @@ IMPLICIT NONE
               nOpac_NNS, nMom_NNS, nOpac_NES, nMom_NES, nOpac_Pair, nMom_Pair, &
               nOpac_Brem, nMom_Brem, &
               nPointsE, nPointsEta, nPointsMuB, &
-              EquationOfStateTableName_Option = EOSTableName )
+              EquationOfStateTableName_Option = EOSTableName, &
+              nPointsE_NNS_Option = nPointsE_NNS )
    CALL FinalizeHDF( )
 
 ! -- Set OpacityTableTypeEmAb
@@ -412,8 +417,8 @@ END IF
 
    OpacityTable % Scat_NNS % nMoments     = nMom_NNS
 
-   OpacityTable % Scat_NNS % nPoints(1) = nPointsE
-   OpacityTable % Scat_NNS % nPoints(2) = nPointsE
+   OpacityTable % Scat_NNS % nPoints(1) = nPointsE_NNS
+   OpacityTable % Scat_NNS % nPoints(2) = nPointsE_NNS
    OpacityTable % Scat_NNS % nPoints(3) = nMom_NNS
    OpacityTable % Scat_NNS % nPoints(4) = OpacityTable % nPointsTS(2)
    OpacityTable % Scat_NNS % nPoints(5) = nPointsMuB
@@ -500,10 +505,11 @@ END IF
    END IF
 
 !-----------------------------
-! Generate E grid from limits
+! Generate E grids from limits
 !-----------------------------
-PRINT*, "Making Energy Grid ... "
+PRINT*, "Making Energy Grids ... "
 
+   ! Standard logarithmic energy grid for EmAb, Iso, NES, Pair, and Brem
    ASSOCIATE( EnergyGrid => OpacityTable % EnergyGrid )
 
    EnergyGrid % Name &
@@ -512,27 +518,41 @@ PRINT*, "Making Energy Grid ... "
    EnergyGrid % Unit &
      = 'MeV                           '
 
-!-- Logarithmic grid
-
-!   EnergyGrid % MinValue = Emin
-!   EnergyGrid % MaxValue = Emax
-!   EnergyGrid % LogInterp = 1
-!   CALL MakeLogGrid &
-!          ( EnergyGrid % MinValue, EnergyGrid % MaxValue, &
-!            EnergyGrid % nPoints,  EnergyGrid % Values )
-
-!-- Geometric grid
-
-   EnergyGrid % MinEdge = Emin
-   EnergyGrid % MaxEdge = Emax
-   EnergyGrid % MinWidth = dEmin
-   CALL MakeGeometricGrid &
-          ( EnergyGrid % MinEdge, EnergyGrid % MaxEdge, &
-            EnergyGrid % MinWidth, EnergyGrid % nPoints, EnergyGrid % Values, &
-            EnergyGrid % Width, EnergyGrid % Edge, EnergyGrid % Zoom, &
-            EnergyGrid % MinValue, EnergyGrid % MaxValue )
+   EnergyGrid % MinValue = Emin
+   EnergyGrid % MaxValue = Emax
+   EnergyGrid % LogInterp = 1
+   CALL MakeLogGrid &
+          ( EnergyGrid % MinValue, EnergyGrid % MaxValue, &
+            EnergyGrid % nPoints,  EnergyGrid % Values )
 
    END ASSOCIATE ! EnergyGrid
+
+   CALL CopyGrid( OpacityTable % EnergyGrid_EmAb, OpacityTable % EnergyGrid )
+   CALL CopyGrid( OpacityTable % EnergyGrid_Iso,  OpacityTable % EnergyGrid )
+   CALL CopyGrid( OpacityTable % EnergyGrid_NES,  OpacityTable % EnergyGrid )
+   CALL CopyGrid( OpacityTable % EnergyGrid_Pair, OpacityTable % EnergyGrid )
+   CALL CopyGrid( OpacityTable % EnergyGrid_Brem, OpacityTable % EnergyGrid )
+
+   ! Geometric cell energy grid for NNS (provides cell edges for scatnrgn_weaklib)
+   ASSOCIATE( EnergyGrid_NNS => OpacityTable % EnergyGrid_NNS )
+
+   EnergyGrid_NNS % Name &
+     = 'Comoving Frame Neutrino Energy'
+
+   EnergyGrid_NNS % Unit &
+     = 'MeV                           '
+
+   EnergyGrid_NNS % LogInterp = 0
+   EnergyGrid_NNS % MinEdge   = Emin_NNS
+   EnergyGrid_NNS % MaxEdge   = Emax_NNS
+   EnergyGrid_NNS % MinWidth  = dEmin_NNS
+   CALL MakeGeometricGrid &
+          ( EnergyGrid_NNS % MinEdge, EnergyGrid_NNS % MaxEdge, &
+            EnergyGrid_NNS % MinWidth, EnergyGrid_NNS % nPoints, EnergyGrid_NNS % Values, &
+            EnergyGrid_NNS % Width, EnergyGrid_NNS % Edge, EnergyGrid_NNS % Zoom, &
+            EnergyGrid_NNS % MinValue, EnergyGrid_NNS % MaxValue )
+
+   END ASSOCIATE ! EnergyGrid_NNS
 
 !-----------------------------
 ! Generate Eta grid from limits
@@ -1217,9 +1237,9 @@ print*, '>>> NNS MuB', MuB
           !        phi0_nu_n, phi1_nu_n, phi0_nub_n, phi1_nub_n, &
           !        phi0_nu_p, phi1_nu_p, phi0_nub_p, phi1_nub_p )
           CALL scatnrgn_weaklib &
-               ( nPointsE, &
-                 OpacityTable % EnergyGrid % Values, &
-                 OpacityTable % EnergyGrid % Edge, &
+               ( nPointsE_NNS, &
+                 OpacityTable % EnergyGrid_NNS % Values, &
+                 OpacityTable % EnergyGrid_NNS % Edge, &
                  TMev, chem_n, chem_p, Scat_ga_strange, &
                  phi0_n, phi1_n, phi0_p, phi1_p )
 

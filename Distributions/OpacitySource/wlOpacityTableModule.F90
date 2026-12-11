@@ -90,6 +90,12 @@ MODULE wlOpacityTableModule
     INTEGER        :: nPointsTS(3)
 #endif
     TYPE(GridType) :: EnergyGrid
+    TYPE(GridType) :: EnergyGrid_EmAb
+    TYPE(GridType) :: EnergyGrid_Iso
+    TYPE(GridType) :: EnergyGrid_NNS
+    TYPE(GridType) :: EnergyGrid_NES
+    TYPE(GridType) :: EnergyGrid_Pair
+    TYPE(GridType) :: EnergyGrid_Brem
     TYPE(GridType) :: EtaGrid ! -- eletron chemical potential / kT
     TYPE(GridType) :: MuBGrid ! -- baryon chemical potential
 
@@ -126,7 +132,9 @@ CONTAINS
       nOpac_NES, nMom_NES, nOpac_Pair, nMom_Pair, nOpac_Brem, nMom_Brem, &
       nPointsE, nPointsEta, nPointsMuB, &
       EquationOfStateTableName_Option, OpacityThermoState_Option, &
-      Verbose_Option )
+      Verbose_Option, &
+      nPointsE_EmAb_Option, nPointsE_Iso_Option, nPointsE_NNS_Option, &
+      nPointsE_NES_Option, nPointsE_Pair_Option, nPointsE_Brem_Option )
 
     TYPE(OpacityTableType), INTENT(inout)        :: OpTab
     INTEGER,                INTENT(in)           :: nOpac_EmAb
@@ -145,10 +153,18 @@ CONTAINS
     TYPE(ThermoStateType),  INTENT(in), OPTIONAL :: OpacityThermoState_Option
 #endif
     LOGICAL,                INTENT(in), OPTIONAL :: Verbose_Option
+    INTEGER,                INTENT(in), OPTIONAL :: nPointsE_EmAb_Option
+    INTEGER,                INTENT(in), OPTIONAL :: nPointsE_Iso_Option
+    INTEGER,                INTENT(in), OPTIONAL :: nPointsE_NNS_Option
+    INTEGER,                INTENT(in), OPTIONAL :: nPointsE_NES_Option
+    INTEGER,                INTENT(in), OPTIONAL :: nPointsE_Pair_Option
+    INTEGER,                INTENT(in), OPTIONAL :: nPointsE_Brem_Option
 
     LOGICAL               :: Verbose
     CHARACTER(256)        :: EquationOfStateTableName
     INTEGER               :: nPointsTemp(5)
+    INTEGER               :: nPointsE_EmAb, nPointsE_Iso, nPointsE_NNS
+    INTEGER               :: nPointsE_NES,  nPointsE_Pair, nPointsE_Brem
 
     IF( PRESENT( EquationOfStateTableName_Option ) )THEN
        EquationOfStateTableName = TRIM( EquationOfStateTableName_Option )
@@ -188,9 +204,28 @@ CONTAINS
     OpTab % nPointsEta      = nPointsEta
     OpTab % nPointsMuB      = nPointsMuB
 
-    CALL AllocateGrid( OpTab % EnergyGrid, OpTab % nPointsE   )
-    CALL AllocateGrid( OpTab % EtaGrid,    OpTab % nPointsEta )
-    CALL AllocateGrid( OpTab % MuBGrid,    OpTab % nPointsMuB )
+    nPointsE_EmAb = nPointsE
+    IF( PRESENT( nPointsE_EmAb_Option ) ) nPointsE_EmAb = nPointsE_EmAb_Option
+    nPointsE_Iso  = nPointsE
+    IF( PRESENT( nPointsE_Iso_Option  ) ) nPointsE_Iso  = nPointsE_Iso_Option
+    nPointsE_NNS  = nPointsE
+    IF( PRESENT( nPointsE_NNS_Option  ) ) nPointsE_NNS  = nPointsE_NNS_Option
+    nPointsE_NES  = nPointsE
+    IF( PRESENT( nPointsE_NES_Option  ) ) nPointsE_NES  = nPointsE_NES_Option
+    nPointsE_Pair = nPointsE
+    IF( PRESENT( nPointsE_Pair_Option ) ) nPointsE_Pair = nPointsE_Pair_Option
+    nPointsE_Brem = nPointsE
+    IF( PRESENT( nPointsE_Brem_Option ) ) nPointsE_Brem = nPointsE_Brem_Option
+
+    CALL AllocateGrid( OpTab % EnergyGrid,      OpTab % nPointsE )
+    CALL AllocateGrid( OpTab % EnergyGrid_EmAb, nPointsE_EmAb    )
+    CALL AllocateGrid( OpTab % EnergyGrid_Iso,  nPointsE_Iso     )
+    CALL AllocateGrid( OpTab % EnergyGrid_NNS,  nPointsE_NNS     )
+    CALL AllocateGrid( OpTab % EnergyGrid_NES,  nPointsE_NES     )
+    CALL AllocateGrid( OpTab % EnergyGrid_Pair, nPointsE_Pair    )
+    CALL AllocateGrid( OpTab % EnergyGrid_Brem, nPointsE_Brem    )
+    CALL AllocateGrid( OpTab % EtaGrid,         OpTab % nPointsEta )
+    CALL AllocateGrid( OpTab % MuBGrid,         OpTab % nPointsMuB )
 
     IF( PRESENT( OpacityThermoState_Option ) )THEN
       OpTab % nPointsTS       = OpacityThermoState_Option % nPoints
@@ -206,34 +241,34 @@ CONTAINS
                iRho    => OpTab % TS % Indices % iRho , &
                iT      => OpTab % TS % Indices % iT)
 
-    nPointsTemp(1:4) = [ nPointsE, nPoints ]
+    nPointsTemp(1:4) = [ nPointsE_EmAb, nPoints ]
     CALL AllocateOpacity &
            ( OpTab % EmAb, nPointsTemp(1:4), nOpacities = nOpac_EmAb )
 
-    nPointsTemp(1:5) = [ nPointsE, nMom_Iso, nPoints ]
+    nPointsTemp(1:5) = [ nPointsE_Iso, nMom_Iso, nPoints ]
     CALL AllocateOpacity &
            ( OpTab % Scat_Iso % OpacityTypeScat, nPointsTemp(1:5), &
              nMoments = nMom_Iso, nOpacities = nOpac_Iso )
   
     nPointsTemp(1:5) = &
-           [ nPointsE, nPointsE, nMom_NNS, nPoints(iT), OpTab % nPointsMuB ]
+           [ nPointsE_NNS, nPointsE_NNS, nMom_NNS, nPoints(iT), OpTab % nPointsMuB ]
     CALL AllocateOpacity &
            ( OpTab % Scat_NNS, nPointsTemp(1:5), &
              nMoments = nMom_NNS, nOpacities = nOpac_NNS )
 
     nPointsTemp(1:5) = &
-           [ nPointsE, nPointsE, nMom_NES, nPoints(iT), nPointsEta]
+           [ nPointsE_NES, nPointsE_NES, nMom_NES, nPoints(iT), nPointsEta]
     CALL AllocateOpacity &
            ( OpTab % Scat_NES % OpacityTypeScat, nPointsTemp(1:5), &
              nMoments = nMom_NES, nOpacities = nOpac_NES )
 
     nPointsTemp(1:5) = &
-           [ nPointsE, nPointsE, nMom_Pair, nPoints(iT), nPointsEta]
+           [ nPointsE_Pair, nPointsE_Pair, nMom_Pair, nPoints(iT), nPointsEta]
     CALL AllocateOpacity &
            ( OpTab % Scat_Pair, nPointsTemp(1:5), &
              nMoments = nMom_Pair, nOpacities = nOpac_Pair )
 
-    nPointsTemp(1:5) = [ nPointsE, nPointsE, nMom_Brem, nPoints(iRho), nPoints(iT) ]
+    nPointsTemp(1:5) = [ nPointsE_Brem, nPointsE_Brem, nMom_Brem, nPoints(iRho), nPoints(iT) ]
     CALL AllocateOpacity &
            ( OpTab % Scat_Brem, nPointsTemp(1:5), &
              nMoments = nMom_Brem, nOpacities = nOpac_Brem )
@@ -271,6 +306,12 @@ CONTAINS
     CALL DeAllocateThermoState( OpTab % TS )
 
     CALL DeAllocateGrid( OpTab % EnergyGrid ) 
+    CALL DeAllocateGrid( OpTab % EnergyGrid_EmAb )
+    CALL DeAllocateGrid( OpTab % EnergyGrid_Iso  )
+    CALL DeAllocateGrid( OpTab % EnergyGrid_NNS  )
+    CALL DeAllocateGrid( OpTab % EnergyGrid_NES  )
+    CALL DeAllocateGrid( OpTab % EnergyGrid_Pair )
+    CALL DeAllocateGrid( OpTab % EnergyGrid_Brem )
     CALL DeAllocateGrid( OpTab % EtaGrid ) 
     IF( ALLOCATED( OpTab % MuBGrid % Values ) ) &
       CALL DeAllocateGrid( OpTab % MuBGrid )
@@ -319,6 +360,13 @@ CONTAINS
     END ASSOCIATE ! TS
 
     CALL DescribeGrid( OpTab % EnergyGrid )
+
+    IF( OpTab % Scat_NNS % nOpacities > 0 .AND. &
+        OpTab % EnergyGrid_NNS % nPoints > 0 .AND. &
+        OpTab % EnergyGrid_NNS % maxValue > 0.0_dp ) THEN
+      WRITE(*,'(A4,A)') '', 'NNS Energy Grid:'
+      CALL DescribeGrid( OpTab % EnergyGrid_NNS )
+    END IF
 
     if(OpTab % Scat_NES % nOpacities .gt. 0 .or. &
        OpTab % Scat_Pair % nOpacities .gt. 0) then

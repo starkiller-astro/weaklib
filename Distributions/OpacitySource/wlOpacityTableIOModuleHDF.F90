@@ -23,7 +23,8 @@ MODULE wlOpacityTableIOModuleHDF
   USE wlKindModule, ONLY:            &
     dp
   USE wlGridModule, ONLY:            &
-    GridType
+    GridType,                        &
+    CopyGrid
   USE wlOpacityTableModule, ONLY:    &
     OpacityTableType,                &
     AllocateOpacityTable
@@ -131,7 +132,36 @@ CONTAINS
 
     datasize1d(1) = 1
     CALL OpenGroupHDF( "EnergyGrid", .true., file_id, group_id )
-    CALL WriteGridHDF( OpacityTable % EnergyGrid, group_id )
+    ! Write the process-specific energy grid when populated, falling back to
+    ! the legacy shared OpacityTable % EnergyGrid for callers that only fill it.
+    IF( WriteOpacity_NNS .AND. &
+        OpacityTable % EnergyGrid_NNS % nPoints > 0 .AND. &
+        OpacityTable % EnergyGrid_NNS % maxValue > 0.0_dp ) THEN
+      CALL WriteGridHDF( OpacityTable % EnergyGrid_NNS, group_id )
+    ELSE IF( WriteOpacity_EmAb .AND. &
+             OpacityTable % EnergyGrid_EmAb % nPoints > 0 .AND. &
+             OpacityTable % EnergyGrid_EmAb % maxValue > 0.0_dp ) THEN
+      CALL WriteGridHDF( OpacityTable % EnergyGrid_EmAb, group_id )
+    ELSE IF( WriteOpacity_Iso .AND. &
+             OpacityTable % EnergyGrid_Iso % nPoints > 0 .AND. &
+             OpacityTable % EnergyGrid_Iso % maxValue > 0.0_dp ) THEN
+      CALL WriteGridHDF( OpacityTable % EnergyGrid_Iso, group_id )
+    ELSE IF( WriteOpacity_NES .AND. &
+             OpacityTable % EnergyGrid_NES % nPoints > 0 .AND. &
+             OpacityTable % EnergyGrid_NES % maxValue > 0.0_dp ) THEN
+      CALL WriteGridHDF( OpacityTable % EnergyGrid_NES, group_id )
+    ELSE IF( WriteOpacity_Pair .AND. &
+             OpacityTable % EnergyGrid_Pair % nPoints > 0 .AND. &
+             OpacityTable % EnergyGrid_Pair % maxValue > 0.0_dp ) THEN
+      CALL WriteGridHDF( OpacityTable % EnergyGrid_Pair, group_id )
+    ELSE IF( WriteOpacity_Brem .AND. &
+             OpacityTable % EnergyGrid_Brem % nPoints > 0 .AND. &
+             OpacityTable % EnergyGrid_Brem % maxValue > 0.0_dp ) THEN
+      CALL WriteGridHDF( OpacityTable % EnergyGrid_Brem, group_id )
+    ELSE
+      CALL WriteGridHDF( OpacityTable % EnergyGrid, group_id )
+    END IF
+    CALL CloseGroupHDF( group_id )
   
     CALL OpenGroupHDF( "ThermoState", .true., file_id, group_id )
     CALL WriteThermoStateHDF( OpacityTable % TS, group_id )
@@ -945,6 +975,7 @@ CONTAINS
     CHARACTER(128)     :: EquationOfStateTableName
     INTEGER            :: iOp
     INTEGER            :: nPointsE
+    INTEGER            :: nPointsE_Op(nOp)
     INTEGER            :: nPointsEta
     INTEGER            :: nPointsMuB
     INTEGER            :: nPointsTS(3)
@@ -1160,9 +1191,10 @@ CONTAINS
 
     ENDIF
 
-    ! --- Get Number of Energy Points ---
+    ! --- Get Number of Energy Points Per Table ---
 
-    nPointsE = 0
+    nPointsE    = 0
+    nPointsE_Op = 0
     DO iOp = iEmAb, iBrem
 
       IF( ReadOpacity(iOp) )THEN
@@ -1177,9 +1209,8 @@ CONTAINS
 
         CALL CloseFileHDF( file_id )
 
-        nPointsE = buffer(1)
-
-        EXIT
+        nPointsE_Op(iOp) = buffer(1)
+        IF( nPointsE == 0 ) nPointsE = buffer(1)
 
       END IF
 
@@ -1449,7 +1480,13 @@ CONTAINS
              nOpac_Brem, nMom_Brem, nPointsE, nPointsEta, nPointsMuB, &
              EquationOfStateTableName_Option = EquationOfStateTableName, &
              OpacityThermoState_Option = TS, &
-             Verbose_Option = Verbose )
+             Verbose_Option = Verbose, &
+             nPointsE_EmAb_Option = nPointsE_Op(iEmAb), &
+             nPointsE_Iso_Option  = nPointsE_Op(iIso),  &
+             nPointsE_NNS_Option  = nPointsE_Op(iNNS),  &
+             nPointsE_NES_Option  = nPointsE_Op(iNES),  &
+             nPointsE_Pair_Option = nPointsE_Op(iPair), &
+             nPointsE_Brem_Option = nPointsE_Op(iBrem) )
 
     IF(OpacityTable % EmAb % nuclei_EC_table .gt. 0) THEN
 
@@ -1472,7 +1509,7 @@ CONTAINS
 
     CALL DeAllocateThermoState( TS )
 
-    ! --- Read Energy Grid ---
+    ! --- Read Per-Table Energy Grids ---
 
     DO iOp = iEmAb, iBrem
 
@@ -1482,13 +1519,36 @@ CONTAINS
 
         CALL OpenGroupHDF( "EnergyGrid", .FALSE., file_id, group_id )
 
-        CALL ReadGridHDF( OpacityTable % EnergyGrid, group_id )
+        SELECT CASE( iOp )
+        CASE( iEmAb )
+          CALL ReadGridHDF( OpacityTable % EnergyGrid_EmAb, group_id )
+          IF( OpacityTable % EnergyGrid % maxValue == 0.0_dp ) &
+            CALL CopyGrid( OpacityTable % EnergyGrid, OpacityTable % EnergyGrid_EmAb )
+        CASE( iIso )
+          CALL ReadGridHDF( OpacityTable % EnergyGrid_Iso, group_id )
+          IF( OpacityTable % EnergyGrid % maxValue == 0.0_dp ) &
+            CALL CopyGrid( OpacityTable % EnergyGrid, OpacityTable % EnergyGrid_Iso )
+        CASE( iNNS )
+          CALL ReadGridHDF( OpacityTable % EnergyGrid_NNS, group_id )
+          IF( OpacityTable % EnergyGrid % maxValue == 0.0_dp ) &
+            CALL CopyGrid( OpacityTable % EnergyGrid, OpacityTable % EnergyGrid_NNS )
+        CASE( iNES )
+          CALL ReadGridHDF( OpacityTable % EnergyGrid_NES, group_id )
+          IF( OpacityTable % EnergyGrid % maxValue == 0.0_dp ) &
+            CALL CopyGrid( OpacityTable % EnergyGrid, OpacityTable % EnergyGrid_NES )
+        CASE( iPair )
+          CALL ReadGridHDF( OpacityTable % EnergyGrid_Pair, group_id )
+          IF( OpacityTable % EnergyGrid % maxValue == 0.0_dp ) &
+            CALL CopyGrid( OpacityTable % EnergyGrid, OpacityTable % EnergyGrid_Pair )
+        CASE( iBrem )
+          CALL ReadGridHDF( OpacityTable % EnergyGrid_Brem, group_id )
+          IF( OpacityTable % EnergyGrid % maxValue == 0.0_dp ) &
+            CALL CopyGrid( OpacityTable % EnergyGrid, OpacityTable % EnergyGrid_Brem )
+        END SELECT
 
         CALL CloseGroupHDF( group_id )
 
         CALL CloseFileHDF( file_id )
-
-        EXIT
 
       END IF
 
@@ -1568,7 +1628,7 @@ CONTAINS
       CALL ReadHDF &
              ( "Units",   OpacityTable % EmAb % Units,   group_id, datasize1d )
 
-      datasize4d(1)   = OpacityTable % EnergyGrid % nPoints
+      datasize4d(1)   = OpacityTable % EnergyGrid_EmAb % nPoints
       datasize4d(2:4) = OpacityTable % TS % nPoints
 
       OpacityTable % EmAb % Names(1) = "Electron Neutrino"
@@ -1717,7 +1777,7 @@ CONTAINS
 
       END IF
 
-      datasize5d(1)   = OpacityTable % EnergyGrid % nPoints
+      datasize5d(1)   = OpacityTable % EnergyGrid_Iso % nPoints
       datasize5d(2)   = OpacityTable % Scat_Iso % nMoments
       datasize5d(3:5) = OpacityTable % TS % nPoints
 
@@ -1767,7 +1827,7 @@ CONTAINS
              ( "Units",   OpacityTable % Scat_NNS % Units,   &
                group_id, datasize1d )
 
-      datasize5d(1:2) = OpacityTable % EnergyGrid % nPoints
+      datasize5d(1:2) = OpacityTable % EnergyGrid_NNS % nPoints
       datasize5d(3)   = OpacityTable % Scat_NNS % nMoments
       datasize5d(4)   = &
         OpacityTable % TS % nPoints(OpacityTable % TS % Indices % iT)
@@ -1846,7 +1906,7 @@ CONTAINS
              ( "Units",   OpacityTable % Scat_NES % Units,   &
                group_id, datasize2d )
 
-      datasize5d(1:2) = OpacityTable % EnergyGrid % nPoints
+      datasize5d(1:2) = OpacityTable % EnergyGrid_NES % nPoints
       datasize5d(3)   = OpacityTable % Scat_NES % nMoments
       datasize5d(4)   = &
         OpacityTable % TS % nPoints(OpacityTable % TS % Indices % iT)
@@ -1890,7 +1950,7 @@ CONTAINS
              ( "Units",   OpacityTable % Scat_Pair % Units,   &
                group_id, datasize2d )
 
-      datasize5d(1:2) = OpacityTable % EnergyGrid % nPoints
+      datasize5d(1:2) = OpacityTable % EnergyGrid_Pair % nPoints
       datasize5d(3)   = OpacityTable % Scat_Pair % nMoments
       datasize5d(4)   = &
         OpacityTable % TS % nPoints(OpacityTable % TS % Indices % iT)
@@ -1933,7 +1993,7 @@ CONTAINS
              ( "Units",   OpacityTable % Scat_Brem % Units,   &
                group_id, datasize2d )
 
-      datasize5d(1:2) = OpacityTable % EnergyGrid % nPoints
+      datasize5d(1:2) = OpacityTable % EnergyGrid_Brem % nPoints
       datasize5d(3)   = OpacityTable % Scat_Brem % nMoments
       datasize5d(4)   = & 
         OpacityTable % TS % nPoints(OpacityTable % TS % Indices % iRho)

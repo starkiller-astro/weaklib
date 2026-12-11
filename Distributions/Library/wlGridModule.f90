@@ -25,6 +25,7 @@ MODULE wlGridModule
   PUBLIC :: MakeLogGrid
   PUBLIC :: MakeGeometricGrid
   PUBLIC :: AllocateGrid
+  PUBLIC :: CopyGrid
   PUBLIC :: DeAllocateGrid
   PUBLIC :: DescribeGrid
 
@@ -132,21 +133,65 @@ CONTAINS
     TYPE(GridType), INTENT(inout) :: Grid
     INTEGER, INTENT(in)                 :: nPoints
 
-    Grid % nPoints = nPoints
+    Grid % Name     = ''
+    Grid % Unit     = ''
+    Grid % nPoints  = nPoints
+    Grid % LogInterp = 0
+    Grid % minValue = 0.0_dp
+    Grid % maxValue = 0.0_dp
+    Grid % minEdge  = 0.0_dp
+    Grid % maxEdge  = 0.0_dp
+    Grid % minWidth = 0.0_dp
+    Grid % Zoom     = 0.0_dp
+
+    IF ( ALLOCATED( Grid % Values ) ) DEALLOCATE( Grid % Values )
+    IF ( ALLOCATED( Grid % Width  ) ) DEALLOCATE( Grid % Width  )
+    IF ( ALLOCATED( Grid % Edge   ) ) DEALLOCATE( Grid % Edge   )
 
     ALLOCATE( Grid % Values(nPoints) )
     ALLOCATE( Grid % Width(nPoints) )
     ALLOCATE( Grid % Edge(nPoints+1) )
 
+    Grid % Values = 0.0_dp
+    Grid % Width  = 0.0_dp
+    Grid % Edge   = 0.0_dp
+
   END SUBROUTINE AllocateGrid
+
+  SUBROUTINE CopyGrid( TargetGrid, SourceGrid )
+
+    TYPE(GridType), INTENT(inout) :: TargetGrid
+    TYPE(GridType), INTENT(in)    :: SourceGrid
+
+    CALL AllocateGrid( TargetGrid, SourceGrid % nPoints )
+
+    TargetGrid % Name      = SourceGrid % Name
+    TargetGrid % Unit      = SourceGrid % Unit
+    TargetGrid % LogInterp = SourceGrid % LogInterp
+    TargetGrid % minValue  = SourceGrid % minValue
+    TargetGrid % maxValue  = SourceGrid % maxValue
+    TargetGrid % minEdge   = SourceGrid % minEdge
+    TargetGrid % maxEdge   = SourceGrid % maxEdge
+    TargetGrid % minWidth  = SourceGrid % minWidth
+    TargetGrid % Zoom      = SourceGrid % Zoom
+
+    IF ( ALLOCATED( SourceGrid % Values ) .AND. SourceGrid % nPoints > 0 ) &
+      TargetGrid % Values = SourceGrid % Values
+    IF ( ALLOCATED( SourceGrid % Width ) .AND. SourceGrid % nPoints > 0 ) &
+      TargetGrid % Width  = SourceGrid % Width
+    IF ( ALLOCATED( SourceGrid % Edge ) ) &
+      TargetGrid % Edge   = SourceGrid % Edge
+
+  END SUBROUTINE CopyGrid
 
   SUBROUTINE DeAllocateGrid( Grid )
 
     TYPE(GridType), INTENT(inout) :: Grid
 
-    DEALLOCATE( Grid % Edge )
-    DEALLOCATE( GRID % Width )
-    DEALLOCATE( Grid % Values )
+    IF ( ALLOCATED( Grid % Edge   ) ) DEALLOCATE( Grid % Edge   )
+    IF ( ALLOCATED( Grid % Width  ) ) DEALLOCATE( Grid % Width  )
+    IF ( ALLOCATED( Grid % Values ) ) DEALLOCATE( Grid % Values )
+    Grid % nPoints = 0
 
   END SUBROUTINE DeAllocateGrid
 

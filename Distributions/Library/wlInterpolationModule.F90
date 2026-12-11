@@ -252,6 +252,31 @@ CONTAINS
   END SUBROUTINE GetIndexAndDelta_Log
 
 
+  SUBROUTINE GetIndexAndDelta_General( Y, Ys, iY, dY )
+#if defined(WEAKLIB_OMP_OL)
+    !$OMP DECLARE TARGET
+#elif defined(WEAKLIB_OACC)
+    !$ACC ROUTINE SEQ
+#endif
+
+    ! Locate the enclosing cell iY in a general monotone grid Ys(1:n) using
+    ! binary search Index1D, clamped to [1, n-1], and compute the local linear
+    ! fraction dY = (Y - Ys(iY)) / (Ys(iY+1) - Ys(iY)). Required for energy
+    ! grids such as MakeGeometricGrid whose cell centers are non-uniform in
+    ! both E and log10(E); matches GetIndexAndDelta_Lin on uniform grids.
+    REAL(dp), INTENT(in)  :: Y, Ys(1:)
+    INTEGER,  INTENT(out) :: iY
+    REAL(dp), INTENT(out) :: dY
+
+    INTEGER :: n
+
+    n  = SIZE( Ys )
+    iY = MAX( 1, MIN( n - 1, Index1D( Y, Ys, n ) ) )
+    dY = ( Y - Ys(iY) ) / ( Ys(iY+1) - Ys(iY) )
+
+  END SUBROUTINE GetIndexAndDelta_General
+
+
   REAL(dp) FUNCTION Linear &
     ( p0, p1, dX1 )
 #if defined(WEAKLIB_OMP_OL)
@@ -1213,7 +1238,7 @@ CONTAINS
     DO j = 1, SIZE( LogD )
       DO i = 1, SIZE( LogE )
 
-        CALL GetIndexAndDelta_Lin( LogE(i), LogEs, iE, dE )
+        CALL GetIndexAndDelta_General( LogE(i), LogEs, iE, dE )
         CALL GetIndexAndDelta_Lin( LogD(j), LogDs, iD, dD )
         CALL GetIndexAndDelta_Lin( LogT(j), LogTs, iT, dT )
         CALL GetIndexAndDelta_Lin(    Y(j),    Ys, iY, dY )
@@ -1251,7 +1276,7 @@ CONTAINS
 
     DO i = 1, SIZE( LogE )
 
-      CALL GetIndexAndDelta_Lin( LogE(i), LogEs, iE, dE )
+      CALL GetIndexAndDelta_General( LogE(i), LogEs, iE, dE )
 
       CALL LinearInterp4D_4DArray_Point &
              ( iE, iD, iT, iY, dE, dD, dT, dY, OS, Table, Interpolant(i) )
@@ -1317,8 +1342,8 @@ CONTAINS
           i = i0
         END IF
 
-        CALL GetIndexAndDelta_Lin( LogE(i), LogEs, iE1, dE1 )
-        CALL GetIndexAndDelta_Lin( LogE(j), LogEs, iE2, dE2 )
+        CALL GetIndexAndDelta_General( LogE(i), LogEs, iE1, dE1 )
+        CALL GetIndexAndDelta_General( LogE(j), LogEs, iE2, dE2 )
         CALL GetIndexAndDelta_Lin( LogT(l), LogTs, iT, dT )
         CALL GetIndexAndDelta_Lin( LogX(l), LogXs, iX, dX )
 
@@ -1365,8 +1390,8 @@ CONTAINS
         i = i0
       END IF
 
-      CALL GetIndexAndDelta_Lin( LogE(i), LogEs, iE1, dE1 )
-      CALL GetIndexAndDelta_Lin( LogE(j), LogEs, iE2, dE2 )
+      CALL GetIndexAndDelta_General( LogE(i), LogEs, iE1, dE1 )
+      CALL GetIndexAndDelta_General( LogE(j), LogEs, iE2, dE2 )
 
       CALL LinearInterp4D_4DArray_Point &
              ( iE1, iE2, iT, iX, dE1, dE2, dT, dX, OS, Table, Interpolant(i,j) )
@@ -1786,7 +1811,7 @@ CONTAINS
     INTEGER  :: iD, iT, iY, iE
     REAL(dp) :: dD, dT, dY, dE
 
-    CALL GetIndexAndDelta_Lin( LogE, LogEs, iE, dE )
+    CALL GetIndexAndDelta_General( LogE, LogEs, iE, dE )
     CALL GetIndexAndDelta_Lin( LogD, LogDs, iD, dD )
     CALL GetIndexAndDelta_Lin( LogT, LogTs, iT, dT )
     CALL GetIndexAndDelta_Lin(    Y,    Ys, iY, dY )
@@ -1992,8 +2017,8 @@ END SUBROUTINE LogInterpolateSingleVariable_4DEOS_Custom_Point
           i = i0
         END IF
 
-        CALL GetIndexAndDelta_Lin( LogE(i), LogEs, iE1, dE1 )
-        CALL GetIndexAndDelta_Lin( LogE(j), LogEs, iE2, dE2 )
+        CALL GetIndexAndDelta_General( LogE(i), LogEs, iE1, dE1 )
+        CALL GetIndexAndDelta_General( LogE(j), LogEs, iE2, dE2 )
         CALL GetIndexAndDelta_Lin( LogT(l), LogTs, iT , dT  )
         CALL GetIndexAndDelta_Lin( LogX(l), LogXs, iX , dX  )
         aT = One / ( LogTs(iT+1) - LogTs(iT) ) / 10.0d0**LogT(l)
@@ -2037,9 +2062,9 @@ END SUBROUTINE LogInterpolateSingleVariable_4DEOS_Custom_Point
     aX = One / ( LogXs(iX+1) - LogXs(iX) ) / 10.0d0**LogX
 
     DO j = 1, SIZE( LogE )
-      CALL GetIndexAndDelta_Lin( LogE(j), LogEs, iE2, dE2 )
+      CALL GetIndexAndDelta_General( LogE(j), LogEs, iE2, dE2 )
       DO i = 1, j
-        CALL GetIndexAndDelta_Lin( LogE(i), LogEs, iE1, dE1 )
+        CALL GetIndexAndDelta_General( LogE(i), LogEs, iE1, dE1 )
 
         CALL LinearInterpDeriv4D_4DArray_Point &
                ( iE1, iE2, iT, iX, dE1, dE2, dT, dX, One, One, aT, aX, &
